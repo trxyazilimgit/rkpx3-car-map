@@ -106,6 +106,141 @@ fn sea(path: &str) -> Vec<Poly> {
     out
 }
 
+/// Karsilastirma icin sade ad
+fn plain(s: &str) -> String {
+    s.chars().flat_map(char::to_lowercase).filter_map(|c| Some(match c { 'ç' => 'c', 'ğ' => 'g', 'ı' => 'i', 'ö' => 'o', 'ş' => 's', 'ü' => 'u', 'â' => 'a', 'î' => 'i', 'û' => 'u', c if c.is_alphanumeric() || c == ' ' => c, _ => return None })).collect()
+}
+/// Siniri cizilmis ama ad noktasi olmayan mahalleler
+fn quarters(osm: &Osm, labels: &mut Vec<Label>) {
+    let mut have: HashMap<String, Vec<Pt>> = HashMap::new();
+    let key = |n: &str| plain(n.trim_end_matches(" Mahallesi").trim_end_matches(" Mah.").trim_end_matches(" Köyü"));
+    for l in labels.iter().filter(|l| l.class < 16) { have.entry(key(&l.name)).or_default().push(l.pos); }
+    let new: Vec<Label> = osm.rels.par_iter().filter(|r| tag(&r.tags, "boundary") == Some("administrative") && tag(&r.tags, "admin_level") == Some("8")).filter_map(|r| {
+        let n = name(&r.tags)?;
+        let ring = osm.rings(r).0.into_iter().max_by_key(|x| x.len()).filter(|x| x.len() > 3)?;
+        if have.get(&key(n)).is_some_and(|v| v.iter().any(|p| contains(&ring, *p))) { return None; }
+        let b = Rect::of(&ring);
+        // Agirlik merkezi; hilal bicimli alanda disarida kalirsa etiket konmaz
+        let (mut s, mut x, mut y) = (0.0, 0.0, 0.0);
+        for i in 0..ring.len() {
+            let (p, q) = (ring[i], ring[(i + 1) % ring.len()]);
+            let (px, py, qx, qy) = ((p.0 as i64 - b.x0) as f64, (p.1 as i64 - b.y0) as f64, (q.0 as i64 - b.x0) as f64, (q.1 as i64 - b.y0) as f64);
+            let k = px * qy - qx * py;
+            s += k; x += (px + qx) * k; y += (py + qy) * k;
+        }
+        let c = ((x / (3.0 * s)) as i64 + b.x0, (y / (3.0 * s)) as i64 + b.y0);
+        let c = (c.0 as i32, c.1 as i32);
+        (s != 0.0 && contains(&ring, c)).then(|| Label { class: 4, rank: 100, min: 14, pos: c, name: n.trim_end_matches(" Mahallesi").into() })
+    }).collect();
+    labels.extend(new);
+}
+/// Adreslerde gecen mahalleler (tools/mahalleler.py ve OSM adres etiketleri). Ilce sinirinin icindeki kayitlar gruplanir,
+/// adres o ilceyi/ili anmiyorsa sayilmaz; etiket, gercek bir adresin uzerine (grubun ortasindakine) konur.
+fn addressed(osm: &Osm, path: Option<String>, labels: &mut Vec<Label>) {
+    let admin = search::Admin::new(osm);
+    let key = |n: &str| plain(n.trim_end_matches(" Mahallesi").trim_end_matches(" Mah.").trim_end_matches(" Mah").trim_end_matches(" Köyü")).replace(' ', "");
+    // ad, yer, adres metni (None: OSM etiketi, dogrudan guvenilir)
+    let mut rows: Vec<(String, Pt, Option<String>)> = vec![];
+    if let Some(p) = path { for r in std::fs::read_to_string(p).unwrap().lines() {
+        let f: Vec<&str> = r.split('\t').collect();
+        rows.push((f[0].into(), project(f[2].parse().unwrap(), f[1].parse().unwrap()), Some(f[3].into())));
+    } }
+    let of = |t: &Tags| ["addr:neighbourhood", "addr:quarter", "addr:suburb"].iter().find_map(|k| tag(t, k)).map(str::trim)
+        .filter(|n| (3..40).contains(&n.chars().count()) && !n.contains([',', ';', '/']) && n.chars().any(char::is_lowercase)).map(|n| n.trim_end_matches(" Mahallesi").trim_end_matches(" Mah.").trim_end_matches(" Mah").to_string());
+    rows.extend(osm.nodes.iter().filter_map(|n| Some((of(&n.tags)?, n.pos, None))));
+    rows.extend(osm.ways.iter().filter_map(|w| Some((of(&w.tags)?, osm.pos(w.refs[0])?, None))));
+    let placed: Vec<Option<(u32, bool, bool)>> = rows.par_iter().map(|(_, p, text)| {
+        let [_, d, c] = admin.at(*p);
+        let d = d?;
+        let Some(t) = text else { return Some((d, true, true)) };
+        let has = |n: &str| t.contains(&plain(n.trim_end_matches(" Merkez")));
+        // Merkez ilcede ilin adi yeter
+        Some((d, has(admin.name(d)), c.is_some_and(|c| has(admin.name(c)))))
+    }).collect();
+    let mut groups: HashMap<(u32, String), Vec<(usize, bool)>> = HashMap::new();
+    for (i, x) in placed.iter().enumerate() { if let Some((d, strong, weak)) = x { if *strong || *weak { groups.entry((*d, key(&rows[i].0))).or_default().push((i, *strong)); } } }
+    let mut have: HashMap<String, Vec<Pt>> = HashMap::new();
+    for l in labels.iter().filter(|l| (2..=5).contains(&l.class)) { have.entry(key(&l.name)).or_default().push(l.pos); }
+    let mut new: Vec<Label> = groups.into_par_iter().filter_map(|((d, k), v)| {
+        // Ortanca, uzaktakiler (yanlis konumlu kayitlar) atilir
+        let mid = |v: &[(usize, bool)]| { let m = |f: &dyn Fn(Pt) -> i32| { let mut x: Vec<i32> = v.iter().map(|i| f(rows[i.0].1)).collect(); x.sort(); x[x.len() / 2] }; (m(&|p| p.0), m(&|p| p.1)) };
+        let far = |a: Pt, b: Pt| carharita::data::distance(a, b);
+        let m = mid(&v);
+        let near: Vec<(usize, bool)> = v.iter().copied().filter(|i| far(rows[i.0].1, m) < 2000.0).collect();
+        // Ayni yerdeki tekrar kayit tek sayilir
+        let mut spots: Vec<Pt> = near.iter().map(|i| (rows[i.0].1 .0 >> 10, rows[i.0].1 .1 >> 10)).collect();
+        spots.sort(); spots.dedup();
+        if near.len() * 2 < v.len() || !(near.iter().any(|i| i.1) || spots.len() >= 3) { return None; }
+        let m = mid(&near);
+        let best = near.iter().min_by(|a, b| far(rows[a.0].1, m).total_cmp(&far(rows[b.0].1, m)).then(rows[a.0].1.cmp(&rows[b.0].1)))?;
+        let (name, pos, _) = &rows[best.0];
+        // Haritada zaten var mi? (ayni ilcede ayni ad)
+        if have.get(&k).is_some_and(|h| h.iter().any(|p| far(*p, *pos) < 1500.0 || admin.at(*p)[1] == Some(d))) { return None; }
+        Some(Label { class: 4, rank: 105, min: 14, pos: *pos, name: name.clone() })
+    }).collect();
+    new.sort_by(|a, b| a.pos.cmp(&b.pos).then(a.name.cmp(&b.name)));
+    labels.extend(new);
+}
+/// Ek binalar (tools/binalar.py): yalnizca Turkiye icinde ve haritada bina olmayan yerde.
+fn buildings(osm: &Osm, path: &str, polys: &[Poly]) -> Vec<Poly> {
+    let d = std::fs::read(path).unwrap();
+    let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap()) as usize;
+    let f = |o: usize| f64::from_le_bytes(d[o..o + 8].try_into().unwrap());
+    // WKB: 1 bayt sira, tur, halka sayisi, [nokta sayisi, noktalar]; ic avlular atilir
+    let (mut at, mut rings) = (0, Vec::<(usize, usize)>::new());
+    fn skip(u: &dyn Fn(usize) -> usize, at: &mut usize, rings: &mut Vec<(usize, usize)>) {
+        let kind = u(*at + 1);
+        let n = u(*at + 5);
+        *at += 9;
+        match kind {
+            3 => for k in 0..n { let c = u(*at); if k == 0 { rings.push((*at + 4, c)); } *at += 4 + c * 16; },
+            6 => for _ in 0..n { skip(u, at, rings) },
+            _ => panic!("beklenmeyen WKB turu {kind}"),
+        }
+    }
+    while at < d.len() { skip(&u, &mut at, &mut rings); }
+    const CELL: u32 = 8; // ~4 m
+    let have: std::collections::HashSet<(i32, i32)> = polys.par_iter().filter(|p| p.class == fc::BUILDING).flat_map_iter(|p| {
+        let b = Rect::of(&p.rings[0]);
+        // Buyuk yapida orta, kucukte tum kutu isaretlenir
+        let (x0, x1, y0, y1) = (b.x0 >> CELL, b.x1 >> CELL, b.y0 >> CELL, b.y1 >> CELL);
+        (x0..=x1.min(x0 + 60)).flat_map(move |x| (y0..=y1.min(y0 + 60)).map(move |y| (x as i32, y as i32)))
+    }).collect();
+    let admin = search::Admin::new(osm);
+    // Ulke denetimi ~400 m'lik hucreyle
+    let cells: std::collections::HashSet<(i32, i32)> = rings.par_iter().map(|&(o, _)| { let p = project(f(o), f(o + 8)); (p.0 >> 15, p.1 >> 15) }).collect();
+    let home: std::collections::HashSet<(i32, i32)> = cells.into_par_iter().filter(|c| admin.at((c.0 << 15 | 1 << 14, c.1 << 15 | 1 << 14))[2].is_some()).collect();
+    rings.par_iter().filter_map(|&(o, n)| {
+        let mut p: Vec<Pt> = (0..n.saturating_sub(1)).map(|i| project(f(o + i * 16), f(o + i * 16 + 8))).collect();
+        p.dedup();
+        if p.len() < 3 || !home.contains(&(p[0].0 >> 15, p[0].1 >> 15)) { return None; }
+        let b = Rect::of(&p);
+        if have.contains(&(((b.x0 + b.x1) / 2 >> CELL) as i32, ((b.y0 + b.y1) / 2 >> CELL) as i32)) { return None; }
+        Some(Poly { class: fc::BUILDING, min: 14, rings: vec![p] })
+    }).collect()
+}
+/// Ek yer listesi (tools/yerler.py): OSM'de ya da listede zaten olan yer atlanir.
+fn extra(path: &str, labels: &mut Vec<Label>) {
+    const CELL: u32 = 15; // ~400 m
+    let mut grid: HashMap<(i32, i32), Vec<(u8, Pt, String)>> = HashMap::new();
+    for l in labels.iter().filter(|l| l.class >= 16) { grid.entry((l.pos.0 >> CELL, l.pos.1 >> CELL)).or_default().push((l.class, l.pos, plain(&l.name))); }
+    for row in std::fs::read_to_string(path).unwrap().lines() {
+        let f: Vec<&str> = row.split('\t').collect();
+        let (class, rank, pos, key) = (f[0].parse::<u8>().unwrap(), f[1].parse().unwrap(), project(f[3].parse().unwrap(), f[2].parse().unwrap()), plain(f[4]));
+        // Tek olan yerlerde (okul, cami, hastane...) yakin ayni tur yeter; dukkanlarda ad da benzemeli
+        let single = !matches!(class, 23 | 24 | 25 | 32 | 34);
+        let same = |o: &(u8, Pt, String)| {
+            let d = carharita::data::distance(o.1, pos);
+            let alike = o.2 == key || key.split(' ').any(|w| w.len() > 3 && o.2.split(' ').next() == Some(w)) || o.2.split(' ').any(|w| w.len() > 3 && key.split(' ').next() == Some(w));
+            d < 350.0 && o.2 == key || d < 150.0 && alike || o.0 == class && d < if single { 60.0 } else { 12.0 }
+        };
+        let c = (pos.0 >> CELL, pos.1 >> CELL);
+        if (-1..=1).any(|x| (-1..=1).any(|y| grid.get(&(c.0 + x, c.1 + y)).is_some_and(|v| v.iter().any(same)))) { continue; }
+        grid.entry(c).or_default().push((class, pos, key));
+        labels.push(Label { class, rank, min: 14, pos, name: f[4].into() });
+    }
+}
+
 type Piece = (u64, Item);
 enum Item { Fill(u8, Vec<Vec<Pt>>), Line(u8, u8, Vec<Pt>), Street(u8, Vec<Pt>, String), Label(usize) }
 /// kind 0: temel, 1: binalar (yalnizca yakinken okunur)
@@ -248,7 +383,8 @@ fn slow(what: &str, t: Instant, info: impl Fn() -> String) {
 
 fn main() {
     let a: Vec<String> = std::env::args().collect();
-    let [_, pbf, shp, out] = &a[..] else { panic!("kullanim: packer <pbf> <water.shp> <cikti.chm>") };
+    let ([_, pbf, shp, out] | [_, pbf, shp, out, _]) = &a[..] else { panic!("kullanim: packer <pbf> <water.shp> <cikti.chm> [ek klasoru: yerler.tsv, mahalleler.tsv, binalar.bin]") };
+    let more = |n: &str| a.get(4).map(|d| format!("{d}/{n}")).filter(|p| std::path::Path::new(p).exists());
     let t = Instant::now();
     let osm: &'static Osm = Box::leak(Box::new(Osm::load(pbf)));
     let route = std::thread::spawn(move || packer::route::build(osm));
@@ -292,6 +428,11 @@ fn main() {
     let sea = sea(shp);
     eprintln!("[{:.0}s] {} cizgi, {} alan, {} deniz parcasi", t.elapsed().as_secs_f32(), lines.len(), polys.len(), sea.len());
     polys.extend(sea);
+    if let Some(p) = more("binalar.bin") {
+        let v = buildings(osm, &p, &polys);
+        eprintln!("[{:.0}s] {} ek bina", t.elapsed().as_secs_f32(), v.len());
+        polys.extend(v);
+    }
 
     let mut labels: Vec<Label> = osm.nodes.par_iter().filter_map(|n| {
         let (class, rank, min) = label_class(&n.tags)?;
@@ -303,7 +444,13 @@ fn main() {
         let b = Rect::of(&osm.line(w));
         (class >= 16 && b.x0 <= b.x1).then(|| Label { class, rank, min, pos: (((b.x0 + b.x1) / 2) as i32, ((b.y0 + b.y1) / 2) as i32), name: n.into() })
     }));
-    eprintln!("[{:.0}s] {} etiket", t.elapsed().as_secs_f32(), labels.len());
+    let known = labels.len();
+    quarters(osm, &mut labels);
+    let areas = labels.len() - known;
+    addressed(osm, more("mahalleler.tsv"), &mut labels);
+    let told = labels.len() - known - areas;
+    if let Some(p) = more("yerler.tsv") { extra(&p, &mut labels); }
+    eprintln!("[{:.0}s] {} etiket ({areas} mahalle sinirdan, {told} mahalle adreslerden, {} yer ek kaynaktan)", t.elapsed().as_secs_f32(), labels.len(), labels.len() - known - areas - told);
 
     let entries = labels.iter().map(|l| search::Entry { name: l.name.clone(), class: l.class, rank: l.rank, pos: l.pos }).collect();
     let mut streets: Vec<(usize, search::Entry)> = lines.par_iter().filter(|l| l.class >= lc::SERVICE && !l.name.is_empty()).filter_map(|l| {

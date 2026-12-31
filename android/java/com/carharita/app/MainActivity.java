@@ -392,7 +392,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
             + "\nEkran: " + m.widthPixels + "x" + m.heightPixels + " @" + m.densityDpi
             + "\nGPU: " + map.gpu + "\nFPS (son hareket): " + Math.round(map.fps)
             + "\nRAM: " + (mi.availMem >> 20) + " / " + (mi.totalMem >> 20) + " MB boş, uygulama " + (android.os.Debug.getPss() >> 10) + " MB"
-            + "\nPusula: " + heading.kind() + "\nGPS uydu: " + satUsed + "/" + satSeen + "\nHarita: " + mapPath + "\nHarita verisi: © OpenStreetMap katkıcıları (ODbL)").show();
+            + "\nPusula: " + heading.kind() + "\nGPS uydu: " + satUsed + "/" + satSeen + "\nHarita: " + mapPath + "\nHarita verisi: © OpenStreetMap katkıcıları (ODbL)\nEk yerler: Overture Maps Foundation").show();
     }
 
     // ---- konum ----

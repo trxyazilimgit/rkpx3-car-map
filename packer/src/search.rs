@@ -34,12 +34,12 @@ impl Admin {
         }
         o
     }
-    fn name(&self, i: u32) -> &str { &self.areas[i as usize].1 }
+    pub fn name(&self, i: u32) -> &str { &self.areas[i as usize].1 }
 }
 
 fn category(c: u8) -> &'static str {
-    match c { 16 => "havaliman", 17 => "benzinlik akaryakit petrol istasyon", 18 => "hastane", 19 => "eczane", 20 => "otopark", 21 => "cami ibadet", 22 => "okul", 23 => "restoran lokanta yemek",
-        24 => "kafe kahve", 25 => "banka atm", 26 => "polis karakol", 27 => "otogar terminal", 28 => "sarj istasyon elektrik", 29 => "dag tepe", 30 => "otel konaklama", 31 => "muze gezi", 32 => "market alisveris avm", 33 => "magaza dukkan", _ => "" }
+    match c { 2 | 4 | 5 => "mahalle", 3 => "mahalle koy", 16 => "havaliman", 17 => "benzinlik akaryakit petrol istasyon", 18 => "hastane", 19 => "eczane", 20 => "otopark", 21 => "cami ibadet", 22 => "okul", 23 => "restoran lokanta yemek",
+        24 => "kafe kahve", 25 => "banka atm", 26 => "polis karakol", 27 => "otogar terminal", 28 => "sarj istasyon elektrik", 29 => "dag tepe", 30 => "otel konaklama", 31 => "muze gezi", 32 => "market alisveris avm", 33 => "magaza dukkan", 34 => "resmi kurum daire", 35 => "park bahce", _ => "" }
 }
 
 pub fn build(osm: &Osm, mut entries: Vec<Entry>, streets: Vec<Entry>) -> Vec<u8> {
@@ -59,6 +59,9 @@ pub fn build(osm: &Osm, mut entries: Vec<Entry>, streets: Vec<Entry>) -> Vec<u8>
         let mut t = tokens(&e.name);
         t.extend(tokens(&place));
         t.extend(category(e.class).split(' ').filter(|c| !c.is_empty()).map(Into::into));
+        // Yumusayan ek: "kaymakamlik" yazan "Kaymakamligi"ni da bulsun
+        let hard: Vec<String> = t.iter().filter(|w| w.len() > 5 && (w.ends_with("ligi") || w.ends_with("lugu"))).map(|w| format!("{}k", &w[..w.len() - 2])).collect();
+        t.extend(hard);
         t.sort();
         t.dedup();
         (place, t)

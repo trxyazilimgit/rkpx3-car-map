@@ -22,4 +22,6 @@ Hız sınırı, radar ve ücretli yol bilgisi OpenStreetMap'ten gelir; eksik ola
 ## Lisans ve kaynaklar
 
 - Harita verisi: © [OpenStreetMap katkıcıları](https://www.openstreetmap.org/copyright), ODbL
+- Ek yer adları: [Overture Maps Foundation](https://overturemaps.org) (CDLA Permissive 2.0; Foursquare kayıtları Apache 2.0), `tools/yerler.py` ile seçilir
+- Ek binalar: Overture Maps üzerinden Microsoft ve Google bina izleri, ODbL (`tools/binalar.py`)
 - Roboto ve Material Icons yazı tipleri: Google, Apache 2.0 (`core/assets/LICENSE-Apache-2.0.txt`)

@@ -22,6 +22,24 @@ fn main() {
         let h = s.find(&a[3], near, 6);
         println!("\"{}\" ({:.1} ms)", a[3], t.elapsed().as_secs_f32() * 1e3);
         for x in h { let g = latlon(x.pos); println!("   {:<38} {:<44} {:>6.1} km  [{}]  {:.5} {:.5}", x.name, x.place, x.meters / 1000.0, x.class, g.0, g.1); }
+    } else if a[2] == "mah" {
+        // Mahalle aramasi olcumu; satir: il, ad, enlem, boylam. "<ad> mahallesi" (yakindan) ve "<ad> mahallesi <il>" (uzaktan)
+        let s = Search::new(section(&a[1], 0).unwrap().unwrap());
+        let mut by: std::collections::BTreeMap<String, [u32; 3]> = Default::default();
+        for r in std::fs::read_to_string(&a[3]).unwrap().lines() {
+            let c: Vec<&str> = r.split('\t').collect();
+            let p = project(c[3].parse().unwrap(), c[2].parse().unwrap());
+            let ok = |q: String, from, top: usize| s.find(&q, from, 25).into_iter().take(top).any(|h| h.class < 16 && carharita::data::distance(h.pos, p) < 4000.0);
+            let e = by.entry(c[0].into()).or_default();
+            e[0] += 1;
+            let (x, y) = (ok(format!("{} mahallesi", c[1]), p, 3), ok(format!("{} mahallesi {}", c[1], c[0]), project(28.98, 41.04), 5));
+            e[1] += x as u32; e[2] += y as u32;
+            if a.len() > 4 && !(x && y) { println!("  {} {}: yakin {x}, uzak {y}", c[0], c[1]); }
+        }
+        let t = by.values().fold([0; 3], |t, v| [t[0] + v[0], t[1] + v[1], t[2] + v[2]]);
+        println!("toplam {}: yakindan {}, uzaktan {}", t[0], t[1], t[2]);
+        for (k, v) in by { print!("{k} {}/{}/{}  ", v[1], v[2], v[0]); }
+        println!();
     } else if a[2] == "iz" {
         // Emulator surusu icin: saniyede bir nokta (enlem boylam)
         let r = Router::open(&a[1]).unwrap().find(project(f(4), f(3)), project(f(6), f(5)), -1.0, false, 1).remove(0);

@@ -19,7 +19,7 @@ pub struct Osm { ids: Vec<i64>, pos: Vec<Pt>, pub nodes: Vec<TNode>, pub ways: V
 const KEYS: &[&str] = &["name", "name:tr", "highway", "place", "natural", "landuse", "leisure", "waterway", "railway",
     "amenity", "building", "boundary", "admin_level", "population", "ref", "bridge", "tunnel", "layer", "aeroway",
     "tourism", "shop", "type", "maxspeed", "oneway", "junction", "toll", "access", "motor_vehicle", "motorcar", "vehicle", "service",
-    "addr:housenumber", "addr:street", "restriction", "except", "destination", "exit_to", "historic", "area", "surface",
+    "addr:housenumber", "addr:street", "addr:neighbourhood", "addr:suburb", "addr:quarter", "restriction", "except", "destination", "exit_to", "historic", "area", "surface",
     "brand", "water", "man_made", "office", "capital", "lanes", "turn:lanes", "place_of_worship", "religion", "maritime", "route"];
 
 fn pick<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Tags {

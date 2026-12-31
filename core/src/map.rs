@@ -543,15 +543,18 @@ impl Map {
         let unit = 1.0 / n / tile::EXTENT;
         let upx = (unit * self.cam.scale()) as f32;
         let halo = rgba(th.halo, if self.night { 0.9 } else { 0.92 });
-        struct Cand<'a> { pri: i32, id: u64, l: &'a tile::Label, m: [f64; 9] }
+        struct Cand<'a> { pri: i32, id: u64, l: &'a tile::Label, m: [f64; 9], sparse: bool }
         let mut cands: Vec<Cand> = Vec::new();
         for t in tiles {
             let Some(g) = self.tiles.get(&pack::key(level, 0, t.0, t.1)) else { continue };
             let m = self.cam.matrix(t.0 as f64 / n, t.1 as f64 / n, unit);
+            // Adi az olan yerde (kucuk ilce, koy) isimler daha uzaktan gorunur; harita bos kalmasin.
+            let sparse = level >= 14 && g.labels.iter().filter(|l| l.class >= 16).count() < 80;
+            let early = if sparse { 1.9 } else { 0.0 };
             for (i, l) in g.labels.iter().enumerate() {
                 let ok = match l.class {
                     0 => z < 14.5, 1 => z > 7.6 && z < 15.5, 2 => z > 11.5 && z < 16.5, 3 => z > 11.3, 4 => z > 14.2, 5 => z > 14.6,
-                    16 => z > 10.0, 17..=127 => z > 18.3 - l.rank as f32 * 0.034,
+                    16 => z > 10.0, 17..=127 => z > 18.3 - early - l.rank as f32 * 0.034,
                     // Sokak adi: cizgi yaziya yetecek kadar uzun mu?
                     128..=159 => z > 14.0 && l.rank as f32 * 64.0 * upx > l.text.len() as f32 * 5.5 * d,
                     _ => z > 7.5 && (l.class - 160 >= 14 || z > 9.5) && l.rank as f32 * 64.0 * upx > 60.0 * d,
@@ -563,7 +566,7 @@ impl Map {
                 let id = pack::key(level, 0, t.0, t.1).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ i as u64;
                 let base = match l.class { 0 => 2000, 1 => 1500, 2 => 900, 3 => 700, 4 => 500, 5 => 100, 16..=127 => 250, 160.. => 600, _ => 400 + (l.class as i32 - 128) * 10 };
                 // Gorunen etikete kucuk oncelik: harita kayarken yazilar titremez.
-                cands.push(Cand { pri: base + l.rank as i32 + if self.shown.contains(&id) { 120 } else { 0 }, id, l, m });
+                cands.push(Cand { pri: base + l.rank as i32 + if self.shown.contains(&id) { 120 } else { 0 }, id, l, m, sparse });
             }
         }
         cands.sort_by(|a, b| b.pri.cmp(&a.pri).then(a.id.cmp(&b.id)));
@@ -593,7 +596,7 @@ impl Map {
             } else if l.class < 128 {
                 let (icon, color) = poi(l.class);
                 let (r, px) = (10.0 * d, (12.0 * d).round() as u16);
-                let named = z > 16.0 || l.class == 16;
+                let named = z > 16.0 || c.sparse || l.class == 16;
                 let tw = if named { self.text.measure(&l.text, px) } else { 0.0 };
                 let mut b = [sx - r, sy - r, sx + r, sy + r];
                 if hit(&boxes, &b) { continue; }
@@ -681,6 +684,6 @@ fn poi(c: u8) -> (char, u32) {
         16 => ('\u{e53d}', 0x5B6FB5), 17 => ('\u{e546}', 0x2F7DE1), 18 => ('\u{e548}', 0xE0483E), 19 => ('\u{e550}', 0xE0483E), 20 => ('\u{e54f}', 0x3E6FD0),
         21 => ('\u{eab2}', 0x3F8F6B), 22 => ('\u{e80c}', 0x8A6D4B), 23 => ('\u{e56c}', 0xF08A24), 24 => ('\u{e541}', 0xB9743A), 25 => ('\u{e84f}', 0x5E7387),
         26 => ('\u{ef56}', 0x35528F), 27 => ('\u{e530}', 0x2F7DE1), 28 => ('\u{e56d}', 0x1FA463), 29 => ('\u{e564}', 0x7D6B52), 30 => ('\u{e53a}', 0xC2549D),
-        31 => ('\u{ea36}', 0x8559B8), 32 => ('\u{e8cc}', 0x2F7DE1), _ => ('\u{e8d1}', 0x6C8AA8),
+        31 => ('\u{ea36}', 0x8559B8), 32 => ('\u{e8cc}', 0x2F7DE1), 34 => ('\u{e7f1}', 0x5E7387), 35 => ('\u{ea63}', 0x3F9B57), _ => ('\u{e8d1}', 0x6C8AA8),
     }
 }
