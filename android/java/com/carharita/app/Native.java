@@ -20,7 +20,7 @@ final class Native {
     /** takip;yon;yakinlik;konumVar */
     static native String state();
     static native String gpu();
-    static native void selectRoute(int i);
+    static native void selectRoute(int i, boolean look);
     static native boolean startNav();
     static native void clearRoute();
     static native void pin(double lat, double lon, boolean look);
@@ -33,7 +33,8 @@ final class Native {
     static native long progress();
     static native String find(String query);
     /** Hata "!" ile baslar. */
-    static native String route(double lat, double lon, boolean avoidToll);
+    static native String route(double lat, double lon, boolean avoidToll, boolean quiet);
+    static native void heading(float degrees);
     static native boolean reroute(double lat, double lon, boolean avoidToll);
     static native void cancel();
     private Native() {}

@@ -96,21 +96,22 @@ mod jni {
             let l = engine().map(|e| e.0.find(&q, near, 25)).unwrap_or_default();
             out(env, &l.iter().map(|h| { let p = latlon(h.pos); format!("{}\t{}\t{}\t{:.6}\t{:.6}\t{:.0}", clean(&h.name), clean(&h.place), h.class, p.0, p.1, h.meters) }).collect::<Vec<_>>().join("\n"))
         }
-        Java_com_carharita_app_Native_route(env, lat: f64, lon: f64, free: u8) -> Obj {
+        Java_com_carharita_app_Native_route(env, lat: f64, lon: f64, free: u8, quiet: u8) -> Obj {
             let Some((from, heading)) = with(|m| m.origin()) else { return out(env, "!Konum bekleniyor") };
             let l = engine().map(|e| e.1.find(from, point(lat, lon), heading, free != 0, 3)).unwrap_or_default();
             if l.is_empty() { return out(env, "!Uygun rota bulunamadı"); }
             let s = l.iter().map(summary).collect::<Vec<_>>().join("\n");
-            with(|m| m.set_routes(l));
+            with(|m| m.set_routes(l, quiet != 0));
             out(env, &s)
         }
         // Surus sirasinda yeniden hesaplama
         Java_com_carharita_app_Native_reroute(env, lat: f64, lon: f64, free: u8) -> u8 {
             let Some((from, heading)) = with(|m| m.origin()) else { return 0 };
-            let Some(r) = engine().and_then(|e| e.1.find(from, point(lat, lon), heading, free != 0, 1).into_iter().next()) else { return 0 };
-            with(|m| if m.nav.as_ref().is_some_and(|n| !n.arrived) { m.set_routes(vec![r.clone()]); m.nav = Some(Nav::new(r, true)); 1 } else { 0 })
+            let Some(r) = engine().and_then(|e| e.1.onward(from, point(lat, lon), heading, free != 0)) else { return 0 };
+            with(|m| if m.nav.as_ref().is_some_and(|n| !n.arrived) { m.set_routes(vec![r.clone()], true); m.nav = Some(Nav::new(r, true)); 1 } else { 0 })
         }
-        Java_com_carharita_app_Native_selectRoute(env, i: i32) { with(|m| m.select(i as usize)) }
+        Java_com_carharita_app_Native_selectRoute(env, i: i32, look: u8) { with(|m| m.select(i as usize, look != 0)) }
+        Java_com_carharita_app_Native_heading(env, deg: f32) { with(|m| m.heading(deg as f64)) }
         Java_com_carharita_app_Native_startNav(env) -> u8 { with(|m| m.start_nav()) as u8 }
         Java_com_carharita_app_Native_clearRoute(env) { with(|m| m.clear_route()) }
         Java_com_carharita_app_Native_pin(env, lat: f64, lon: f64, look: u8) { with(|m| m.set_pin(lat, lon, look != 0)) }

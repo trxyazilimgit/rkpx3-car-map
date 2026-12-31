@@ -54,7 +54,8 @@ pub struct Map {
     pub cam: Camera, pub night: bool, pub follow: Follow,
     loader: Option<Loader>, tiles: HashMap<u64, GpuTile>, frame: u64,
     ground: Program, text_prog: (u32, i32), text_vbo: u32, quad: (u32, u32), text: Text,
-    fix: Option<Fix>, puck: Option<(f64, f64, f64)>,
+    /// Telefonun pusulasi; yavasken GPS yonunun yerine gecer.
+    compass: Option<f64>, fix: Option<Fix>, puck: Option<(f64, f64, f64)>,
     fling: (f64, f64), target: Option<(f64, f64, f64)>, // hedef yakinlik ve sabit kalacak ekran noktasi
     pub nav: Option<Nav>, reroute: bool, routes: Vec<(Route, Line)>, picked: usize, pin: Option<(f64, f64)>, route_vbo: u32, touched: Option<Instant>,
     tilt_goal: f64, bearing_goal: Option<f64>, last: Instant, shown: HashSet<u64>, pub ready: bool,
@@ -99,7 +100,7 @@ impl Map {
         let no = Program { id: 0, m: 0, color: 0, half: 0 };
         Map { cam: Camera { x, y, zoom: 5.0, bearing: 0.0, tilt: 0.0, w: 1.0, h: 1.0, density: 1.0, offset: 0.0 },
             night: false, follow: Follow::Off, loader: None, tiles: HashMap::new(), frame: 0, ground: no, text_prog: (0, 0), text_vbo: 0, quad: (0, 0),
-            text: Text::new(), fix: None, puck: None, fling: (0.0, 0.0), target: None, tilt_goal: 0.0, bearing_goal: None,
+            text: Text::new(), compass: None, fix: None, puck: None, fling: (0.0, 0.0), target: None, tilt_goal: 0.0, bearing_goal: None,
             nav: None, reroute: false, routes: vec![], picked: 0, pin: None, route_vbo: 0, touched: None,
             last: Instant::now(), shown: HashSet::new(), ready: false }
     }
@@ -178,13 +179,13 @@ impl Map {
     pub fn here(&self) -> (i32, i32) { let p = self.fix.map_or((self.cam.x, self.cam.y), |f| (f.x, f.y)); int(p) }
     /// Rota baslangici ve gidis yonu (dururken bilinmez: -1)
     pub fn origin(&self) -> Option<((i32, i32), f64)> { self.fix.map(|f| (int((f.x, f.y)), if f.speed > 2.0 { f.bearing } else { -1.0 })) }
-    pub fn set_routes(&mut self, r: Vec<Route>) {
+    pub fn set_routes(&mut self, r: Vec<Route>, quiet: bool) {
         self.picked = 0;
         self.reroute = false;
         self.routes = r.into_iter().map(|r| { let l = Line::new(&r); (r, l) }).collect();
-        if self.nav.is_none() { self.fit(); }
+        if self.nav.is_none() && !quiet { self.fit(); }
     }
-    pub fn select(&mut self, i: usize) { if i < self.routes.len() { self.picked = i; self.fit(); } }
+    pub fn select(&mut self, i: usize, look: bool) { if i < self.routes.len() { self.picked = i; if look { self.fit(); } } }
     /// Secili rota, soldaki panelin yaninda kalan alana sigar.
     fn fit(&mut self) {
         let Some((r, _)) = self.routes.get(self.picked) else { return };
@@ -235,16 +236,20 @@ impl Map {
         if let Some(n) = &mut self.nav {
             if n.update(int((x, y)), speed, if speed > 2.0 { bearing } else { -1.0 }, acc) { self.reroute = true; n.voice.push("x_yeniden".into()); }
             // Rotadayken ok yola oturur.
-            if let Some((q, b)) = n.snapped { (x, y) = (q.0 as f64 / WORLD, q.1 as f64 / WORLD); if speed > 1.5 { bearing = b; } }
+            if let Some((q, b)) = n.snapped { (x, y) = (q.0 as f64 / WORLD, q.1 as f64 / WORLD); if speed > 2.0 { bearing = b; } }
         }
         // Dururken GPS yonu guvenilmez; son yon korunur.
         let old = self.fix.map(|f| f.bearing).unwrap_or(0.0);
-        let bearing = if speed > 1.5 && bearing >= 0.0 { bearing } else { old };
+        let bearing = if speed > 2.0 && bearing >= 0.0 { bearing } else { self.compass.unwrap_or(old) };
         let first = self.fix.is_none();
         self.fix = Some(Fix { x, y, bearing, speed: if speed > 0.7 { speed } else { 0.0 }, acc, at: Instant::now() });
         if first && self.follow != Follow::Off { let f = self.follow; self.set_follow(f); (self.cam.x, self.cam.y) = (x, y); }
     }
 
+    pub fn heading(&mut self, deg: f64) {
+        self.compass = Some(deg);
+        if let Some(f) = &mut self.fix { if f.speed <= 2.0 { f.bearing = deg; } }
+    }
     fn step(&mut self) -> bool {
         let dt = self.last.elapsed().as_secs_f64().min(0.1);
         self.last = Instant::now();

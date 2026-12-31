@@ -31,15 +31,24 @@ impl Nav {
             return false;
         }
         // Once yakin cevre, bulunamazsa ileride daha genis alan (tunel cikisi gibi).
-        let limit = 28.0 + accuracy.min(40.0);
-        let hit = self.route.locate(p, self.at, 120.0 + speed * 6.0).filter(|h| h.1 < limit).or_else(|| self.route.locate(p, self.at, 4000.0).filter(|h| h.1 < limit * 0.7));
+        let limit = 20.0 + accuracy.min(35.0) * 0.8;
+        // Yol kendi ustunden gecebilir (kavsak halkasi): beklenen yerin yakini uyuyorsa ileriye atlanmaz.
+        let near = if heading >= 0.0 && speed > 2.0 { self.route.locate_along(p, self.at, 40.0 + speed * 3.0, heading).filter(|h| h.1 < limit * 0.7) } else { None };
+        let hit = near.or_else(|| self.route.locate(p, self.at, 120.0 + speed * 6.0)).filter(|h| h.1 < limit).or_else(|| self.route.locate(p, self.at, 4000.0).filter(|h| h.1 < limit * 0.7));
         let wrong_way = |b: f64| speed > 4.0 && heading >= 0.0 && ((heading - b + 540.0).rem_euclid(360.0) - 180.0).abs() > 110.0;
+        // Baska yola sapildi: hem uzaklasiyor hem yonu tutmuyor. Mesafe sinirini beklemeden anlasilir.
+        let leaving = |off: f64, b: f64| off > 10.0 + accuracy.min(20.0) * 0.8 && speed > 3.0 && heading >= 0.0 && ((heading - b + 540.0).rem_euclid(360.0) - 180.0).abs() > 40.0;
+        // En yakin parca ters yondeyse, yani basinda gidis yonune uyan parca var mi?
+        let hit = match hit {
+            Some((_, off, _, b)) if wrong_way(b) || leaving(off, b) => self.route.locate_along(p, self.at, 120.0 + speed * 6.0, heading).filter(|h| h.1 < limit && !leaving(h.1, h.3)).or(hit),
+            h => h,
+        };
         match hit {
-            Some((at, _, q, b)) if !wrong_way(b) => { self.off = 0; self.at = at.max(self.at - 30.0); self.snapped = Some((q, b)); }
+            Some((at, off, q, b)) if !wrong_way(b) && !leaving(off, b) => { self.off = 0; self.at = at.max(self.at - 30.0); self.snapped = Some((q, b)); }
             _ => {
                 self.snapped = None;
                 self.off += 1;
-                return if self.off >= 4 { self.off = 0; true } else { false };
+                return if self.off >= 3 { self.off = 0; true } else { false };
             }
         }
         self.speak(speed);
@@ -131,7 +140,7 @@ mod tests {
         let mut n = Nav::new(r.clone(), true);
         n.update(at(&r, 100.0, 0.0), 14.0, 90.0, 5.0);
         let hits: Vec<bool> = (0..4).map(|i| n.update(at(&r, 120.0, 100.0 + i as f64 * 14.0), 14.0, 180.0, 5.0)).collect();
-        assert_eq!(hits, [false, false, false, true]);
+        assert_eq!(hits[..3], [false, false, true]);
     }
     #[test]
     fn parking_beside_the_goal_arrives() {

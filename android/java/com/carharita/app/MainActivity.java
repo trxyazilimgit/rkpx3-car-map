@@ -41,6 +41,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
     private boolean permissionAsked;
     private String mapPath = "";
     private Trip trip;
+    private Heading heading;
     private Remote remote;
     private boolean stale, fetched, wantApp, bannerOn;
     private Location anchor;
@@ -77,6 +78,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         ui.night = prefs.getBoolean("gece", false);
         map = new MapView(this);
         updater = new Updater(this, prefs, this);
+        heading = new Heading(this, d -> map.run(() -> Native.heading(d)));
         build();
         paint();
         setFollow(prefs.getInt("takip", 1));
@@ -390,7 +392,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
             + "\nEkran: " + m.widthPixels + "x" + m.heightPixels + " @" + m.densityDpi
             + "\nGPU: " + map.gpu + "\nFPS (son hareket): " + Math.round(map.fps)
             + "\nRAM: " + (mi.availMem >> 20) + " / " + (mi.totalMem >> 20) + " MB boş, uygulama " + (android.os.Debug.getPss() >> 10) + " MB"
-            + "\nGPS uydu: " + satUsed + "/" + satSeen + "\nHarita: " + mapPath + "\nHarita verisi: © OpenStreetMap katkıcıları (ODbL)").show();
+            + "\nPusula: " + heading.kind() + "\nGPS uydu: " + satUsed + "/" + satSeen + "\nHarita: " + mapPath + "\nHarita verisi: © OpenStreetMap katkıcıları (ODbL)").show();
     }
 
     // ---- konum ----
@@ -408,6 +410,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
             lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500, 0, this);
             if (Build.VERSION.SDK_INT >= 24) gnss = Gnss.start(lm, this); else lm.addGpsStatusListener(this);
         } catch (Exception e) { chip.setText("GPS açılamadı"); }
+        heading.start();
         handler.post(tick);
     }
     @Override public void shown(Trip.State s) {
@@ -429,6 +432,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
     @Override protected void onPause() {
         handler.removeCallbacksAndMessages(null);
         remote.link.visible(false);
+        heading.stop();
         try {
             lm.removeUpdates(this);
             if (Build.VERSION.SDK_INT >= 24) Gnss.stop(lm, gnss); else lm.removeGpsStatusListener(this);
@@ -445,6 +449,8 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
 
     @Override public void onLocationChanged(final Location l) {
         lastFix = SystemClock.elapsedRealtime();
+        heading.at(l);
+        trip.moved(l);
         speed.setText(String.valueOf(Math.round(l.getSpeed() * 3.6f)));
         // Bazi ucuz alicilar yon vermez ya da hep 0 verir: iki konumdan hesapla.
         float moved = anchor == null ? 0 : anchor.distanceTo(l);

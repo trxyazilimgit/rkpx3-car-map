@@ -372,20 +372,39 @@ final class Trip {
         goal = p;
         car.setTextColor(Ui.BLUE); car.setVisibility(host.hasCar() ? View.VISIBLE : View.GONE);
         title.setText(p.name); subtitle.setText(p.place); subtitle.setVisibility(p.place.isEmpty() ? View.GONE : View.VISIBLE);
-        map.run(() -> { Native.clearRoute(); Native.pin(p.lat, p.lon, true); });
-        show(State.ROUTE);
-        ask();
-    }
-    private void ask() {
-        final Place g = goal; final boolean f = free; final int id = ++request;
+        ++request; asked = null;
         options = new String[] { "Rota hesaplanıyor…" }; picked = -1; paintOptions();
+        show(State.ROUTE);
+        // Hesap, temizlikten sonra baslar: uygulama disaridan acilirken harita gec uyanir ve yeni rotayi silerdi.
+        map.run(() -> { Native.clearRoute(); Native.pin(p.lat, p.lon, true); handler.post(() -> { if (goal == p && state == State.ROUTE) ask(); }); });
+    }
+    private void ask() { ask(false); }
+    private android.location.Location asked, here;
+    private long askedAt;
+    /** "Başla" denmeden yola cikilirsa rota bulunulan yere gore sessizce yenilenir. */
+    void moved(android.location.Location l) {
+        here = l;
+        if (state == State.ROUTE && picked >= 0 && asked != null && l.distanceTo(asked) > 35 && android.os.SystemClock.elapsedRealtime() - askedAt > 4000) ask(true);
+    }
+    /** Secenegi tanimlayan ana yol */
+    private static String via(String option) { return option.split("\t", -1)[5]; }
+    private void ask(final boolean quiet) {
+        final Place g = goal; final boolean f = free; final int id = ++request;
+        asked = here; askedAt = android.os.SystemClock.elapsedRealtime();
+        if (!quiet) { options = new String[] { "Rota hesaplanıyor…" }; picked = -1; paintOptions(); }
         router.execute(() -> {
             if (id != request) return;
-            final String r = Native.route(g.lat, g.lon, f);
+            final String r = Native.route(g.lat, g.lon, f, quiet);
             handler.post(() -> {
                 if (id != request) { map.run(Native::clearRoute); return; }
+                if (quiet && r.startsWith("!")) return;
                 if (r.startsWith("!")) { options = new String[] { r.substring(1) }; picked = -1; if (r.startsWith("!Uygun")) voice.say("x_rota_yok"); }
-                else { options = r.split("\n"); picked = 0; }
+                else {
+                    String old = quiet && picked >= 0 ? via(options[picked]) : null;
+                    options = r.split("\n"); picked = 0;
+                    if (old != null) for (int i = 0; i < options.length; i++) if (via(options[i]).equals(old)) { picked = i; break; }
+                    if (picked > 0) { final int k = picked; map.run(() -> Native.selectRoute(k, false)); }
+                }
                 paintOptions();
                 map.requestRender();
                 // Konum henuz yoksa birazdan yeniden dene
@@ -413,7 +432,7 @@ final class Trip {
             l.addView(t); l.addView(s, below(-2, -2, 5));
             GradientDrawable g = new GradientDrawable(); g.setCornerRadius(ui.dp(16)); g.setColor(i == picked ? 0x1F1A73E8 : 0); if (i == picked) g.setStroke(ui.dp(2), Ui.BLUE);
             l.setBackgroundDrawable(g);
-            l.setOnClickListener(v -> { picked = k; map.run(() -> Native.selectRoute(k)); paintOptions(); });
+            l.setOnClickListener(v -> { picked = k; map.run(() -> Native.selectRoute(k, true)); paintOptions(); });
             routeList.addView(l, below(-1, -2, 4));
         }
     }

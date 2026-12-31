@@ -27,6 +27,44 @@ fn main() {
         let r = Router::open(&a[1]).unwrap().find(project(f(4), f(3)), project(f(6), f(5)), -1.0, false, 1).remove(0);
         let mut at = 0.0;
         while at < r.meters { let i = r.dist.partition_point(|&d| d < at).min(r.pts.len() - 1); let p = lerp(&r, i, at); let (la, lo) = latlon(p); println!("{la:.6} {lo:.6}"); at += r.span(at).speed as f64 / 3.6; }
+    } else if a[2] == "sap" {
+        // Surucu bilerek baska yola girer: ne kadar surede yeni rota gelir, yeni rota geri dondurur mu?
+        use carharita::{data::distance, nav::Nav};
+        let r = Router::open(&a[1]).unwrap();
+        let cities = [(41.0370, 28.9850), (39.9208, 32.8541), (38.4237, 27.1428), (37.0000, 35.3213), (37.8746, 32.4932), (37.0660, 37.3781)];
+        let mut seed = 11u64;
+        let mut rnd = |n: f64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % 100_000) as f64 / 100_000.0 * n };
+        let (mut secs, mut meters, mut never, mut back, mut lost) = (vec![], vec![], 0, 0, 0);
+        while secs.len() < 200 && t.elapsed().as_secs() < 50 {
+            let c = cities[rnd(6.0) as usize];
+            let mut p = || project(c.1 + rnd(0.14) - 0.07, c.0 + rnd(0.10) - 0.05);
+            let (s, b, w) = (p(), p(), p());
+            let (Some(x), Some(y)) = (r.find(s, b, -1.0, false, 1).into_iter().next(), r.find(s, w, -1.0, false, 1).into_iter().next()) else { continue };
+            let mut nav = Nav::new(x, true);
+            let (mut at, mut left, mut clock) = (0.0, None, 0.0);
+            let mut hit = None;
+            while at < y.meters - 30.0 {
+                let i = y.dist.partition_point(|&d| d < at).min(y.pts.len() - 1);
+                let v = y.span(at).speed as f64 / 3.6 * 0.8;
+                let q = lerp(&y, i, at);
+                let n = lerp(&y, y.dist.partition_point(|&d| d < at + 5.0).min(y.pts.len() - 1), at + 5.0);
+                let h = ((n.0 - q.0) as f64).atan2((q.1 - n.1) as f64).to_degrees().rem_euclid(360.0);
+                if left.is_none() && nav.route.locate(q, nav.at, 500.0).map_or(true, |l| l.1 > 8.0) { left = Some((clock, at)); }
+                if nav.update(q, v, h, 6.0) { hit = Some((q, h)); break; }
+                if nav.arrived { break; }
+                clock += 1.0; at += v;
+            }
+            if nav.arrived || left.is_none() { continue; }
+            let Some((q, h)) = hit else { never += 1; continue };
+            let l = left.unwrap();
+            secs.push(clock - l.0); meters.push(at - l.1);
+            let Some(z) = r.onward(q, b, h, false) else { lost += 1; continue };
+            // Yeni rotanin ilk 25 metresi gidis yonunde mi?
+            if let Some(e) = z.pts.iter().find(|e| distance(q, **e) > 25.0) { let d = ((e.0 - q.0) as f64).atan2((q.1 - e.1) as f64).to_degrees(); if ((d - h + 540.0).rem_euclid(360.0) - 180.0).abs() > 120.0 { back += 1; if back <= 12 { let (w, g) = (latlon(q), latlon(b)); println!("  geri: yon {h:.0} yeni {:.0} | {:.5} {:.5} -> {:.5} {:.5} | ilk nokta {:.0} m, {:.1} km, ilk adim {:?} {:.0} m, hiz {}", d.rem_euclid(360.0), w.0, w.1, g.0, g.1, distance(q, z.pts[0]), z.meters / 1000.0, z.steps[0].kind, z.steps[0].at, z.span(0.0).speed); } } }
+        }
+        secs.sort_by(f64::total_cmp); meters.sort_by(f64::total_cmp);
+        let n = secs.len();
+        println!("{n} sapma: ortanca {:.0} sn / {:.0} m, %95 {:.0} sn / {:.0} m, en uzun {:.0} sn; algilanmayan {never}, rotasiz {lost}, geri donduren {back}", secs[n / 2], meters[n / 2], secs[n * 95 / 100], meters[n * 95 / 100], secs[n - 1]);
     } else if a[2] == "sur" {
         // Rastgele rotalari bastan sona sur: sapma, eksik varis veya asiri konusma var mi?
         use carharita::{nav::Nav, route::Kind};
@@ -52,7 +90,12 @@ fn main() {
                 let q = lerp(&x, i, at);
                 let next = lerp(&x, x.dist.partition_point(|&d| d < at + 5.0).min(x.pts.len() - 1), (at + 5.0).min(x.meters));
                 let h = ((next.0 - q.0) as f64).atan2((q.1 - next.1) as f64).to_degrees().rem_euclid(360.0);
-                off += nav.update(q, v, h, 5.0) as u32;
+                // Gercekci GPS: 6 m'ye kadar kayma, 12 dereceye kadar yon hatasi
+                let g = 6.0 / carharita::data::meters_per_unit(q.1);
+                let e = |n: f64| (at * n).sin();
+                let q = (q.0 + (e(0.013) * g) as i32, q.1 + (e(0.0171) * g) as i32);
+                let hh = (h + e(0.031) * 12.0).rem_euclid(360.0);
+                if nav.update(q, v, hh, 6.0) { off += 1; let w = latlon(q); println!("  {at:.0} m, hiz {v:.0}, yon {hh:.0}, eslesen {:.0} m, {:?} | {:.5} {:.5}", nav.at, nav.route.locate(q, nav.at, 300.0).map(|h| (h.0 as i32, h.1 as i32, h.3 as i32)), w.0, w.1); }
                 at += v;
             }
             nav.update(*x.pts.last().unwrap(), 3.0, -1.0, 5.0);

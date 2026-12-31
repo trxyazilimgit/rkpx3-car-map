@@ -169,6 +169,15 @@ impl Router {
         let r = self.query(from, to, heading, free, max, false);
         if r.is_empty() { self.query(from, to, heading, free, max, true) } else { r }
     }
+    /// Yoldan sapinca: hemen geri dondurmek yerine, cok uzatmiyorsa gidilen yonden devam eden rota.
+    pub fn onward(&self, from: Pt, to: Pt, heading: f64, free: bool) -> Option<Route> {
+        let mut l = self.find(from, to, heading, free, 3);
+        if l.is_empty() { return None; }
+        let back = |r: &Route| r.steps.iter().any(|s| s.at < 300.0 && matches!(s.kind, Kind::UTurn));
+        let limit = l[0].seconds + 240.0;
+        let i = if back(&l[0]) { l.iter().position(|r| !back(r) && r.seconds < limit).unwrap_or(0) } else { 0 };
+        Some(l.swap_remove(i))
+    }
     fn query(&self, from: Pt, to: Pt, heading: f64, free: bool, max: usize, wide: bool) -> Vec<Route> {
         let m = free as usize;
         let (s, t) = (self.near(from, wide), self.near(to, wide));
@@ -177,7 +186,7 @@ impl Router {
         let left = |s: &Snap, k: u32, e: &Edge| if k == 0 { e.len - s.along } else { s.along }.max(0.0);
         let penalty = |s: &Snap, k: u32| {
             let b = s.bearing.wrapping_add(if k == 1 { 128 } else { 0 });
-            s.off * if wide { 40.0 } else { 5.0 } + if heading >= 0.0 && turn(((heading / 360.0 * 256.0).round() as i32 & 255) as u8, b).abs() > 100.0 { 3000.0 } else { 0.0 }
+            s.off * if wide { 40.0 } else { 5.0 } + if heading >= 0.0 && turn(((heading / 360.0 * 256.0).round() as i32 & 255) as u8, b).abs() > 100.0 { 15000.0 } else { 0.0 }
         };
         let src: Vec<_> = s.iter().enumerate().map(|(i, (s, k, e))| (self.rank(m, e.heads[*k as usize]), (Self::cost(e, left(s, *k, e), m) + penalty(s, *k)) as u32, i as u32)).collect();
         let dst: Vec<_> = t.iter().enumerate().flat_map(|(i, (s, k, e))| { let c = (Self::cost(e, e.len - left(s, *k, e), m) + s.off * if wide { 40.0 } else { 5.0 }) as u32; e.tails[*k as usize].iter().map(move |&v| (v, c, i as u32)).collect::<Vec<_>>() }).map(|(v, c, i)| (self.rank(m, v), c, i)).collect();
@@ -372,6 +381,13 @@ impl Route {
         let a = self.dist.partition_point(|&d| d < last - 60.0).saturating_sub(1);
         let b = (self.dist.partition_point(|&d| d < last + window) + 1).min(self.pts.len());
         project(&self.pts, p, a, b).map(|s| (self.dist[a] + s.along, s.off, s.pos, s.bearing as f64 * 360.0 / 256.0))
+    }
+    /// locate gibi, ama yalnizca gidis yonune uyan parcalara bakar: gidis-donusu yan yana yollar karismasin.
+    pub fn locate_along(&self, p: Pt, last: f64, window: f64, heading: f64) -> Option<(f64, f64, Pt, f64)> {
+        let a = self.dist.partition_point(|&d| d < last - 60.0).saturating_sub(1);
+        let b = (self.dist.partition_point(|&d| d < last + window) + 1).min(self.pts.len());
+        (a..b.saturating_sub(1)).filter_map(|i| project(&self.pts, p, i, i + 2).map(|s| (self.dist[i] + s.along, s.off, s.pos, s.bearing as f64 * 360.0 / 256.0)))
+            .filter(|h| ((heading - h.3 + 540.0).rem_euclid(360.0) - 180.0).abs() < 60.0).min_by(|x, y| x.1.total_cmp(&y.1))
     }
     /// Kalan sure (sn)
     pub fn remaining(&self, at: f64) -> f64 { let f = if self.meters > 0.0 { 1.0 - at / self.meters } else { 0.0 }; let mut t = 0.0; let mut drive = 0.0;
