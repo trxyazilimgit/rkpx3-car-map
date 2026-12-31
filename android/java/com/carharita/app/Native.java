@@ -20,5 +20,11 @@ final class Native {
     /** takip;yon;yakinlik;konumVar */
     static native String state();
     static native String gpu();
+    // Asagidakiler arka plan is parcaciginda cagrilir.
+    /** Icerik; hatada "!" ile baslar. */
+    static native String text(String url);
+    static native String fetch(String url, String path, long size, String sha256);
+    static native long progress();
+    static native void cancel();
     private Native() {}
 }

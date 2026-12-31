@@ -20,7 +20,7 @@ const KEYS: &[&str] = &["name", "name:tr", "highway", "place", "natural", "landu
     "amenity", "building", "boundary", "admin_level", "population", "ref", "bridge", "tunnel", "layer", "aeroway",
     "tourism", "shop", "type", "maxspeed", "oneway", "junction", "toll", "access", "motor_vehicle", "motorcar", "vehicle", "service",
     "addr:housenumber", "addr:street", "restriction", "except", "destination", "exit_to", "historic", "area", "surface",
-    "brand", "water", "man_made", "office", "capital", "lanes", "turn:lanes", "place_of_worship", "religion"];
+    "brand", "water", "man_made", "office", "capital", "lanes", "turn:lanes", "place_of_worship", "religion", "maritime"];
 
 fn pick<'a>(it: impl Iterator<Item = (&'a str, &'a str)>) -> Tags {
     it.filter(|(k, _)| KEYS.contains(k)).map(|(k, v)| (k.into(), v.into())).collect()

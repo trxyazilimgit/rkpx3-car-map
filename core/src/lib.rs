@@ -6,6 +6,7 @@ mod camera;
 #[cfg(target_os = "android")] mod pack;
 #[cfg(target_os = "android")] mod style;
 #[cfg(target_os = "android")] mod text;
+mod net;
 mod tile;
 
 #[cfg(target_os = "android")]
@@ -54,6 +55,14 @@ mod jni {
         Java_com_carharita_app_Native_night(env, on: u8) { with(|m| m.night = on != 0) }
         Java_com_carharita_app_Native_location(env, lat: f64, lon: f64, bearing: f32, speed: f32, acc: f32) { with(|m| m.location(lat, lon, bearing as f64, speed as f64, acc as f64)) }
         Java_com_carharita_app_Native_state(env) -> Obj { let s = with(|m| m.state()); out(env, &s) }
+        // Ag islevleri harita kilidini almaz; indirme surerken harita akici kalir.
+        Java_com_carharita_app_Native_text(env, url: Obj) -> Obj { let u = input(env, url); let s = crate::net::text(&u).unwrap_or_else(|e| format!("!{e}")); out(env, &s) }
+        Java_com_carharita_app_Native_fetch(env, url: Obj, path: Obj, size: i64, sha: Obj) -> Obj {
+            let (u, p, h) = (input(env, url), input(env, path), input(env, sha));
+            out(env, crate::net::fetch(&u, &p, size as u64, &h).err().as_deref().unwrap_or(""))
+        }
+        Java_com_carharita_app_Native_progress(env) -> i64 { crate::net::DONE.load(std::sync::atomic::Ordering::Relaxed) as i64 }
+        Java_com_carharita_app_Native_cancel(env) { crate::net::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed) }
         Java_com_carharita_app_Native_gpu(env) -> Obj {
             let t = |n| { let p = gl::glGetString(n); if p.is_null() { "?".into() } else { CStr::from_ptr(p.cast()).to_string_lossy() } };
             out(env, &format!("{} / {}", t(gl::RENDERER), t(gl::VERSION)))

@@ -4,6 +4,10 @@ use packer::{geom::*, osm::*, tile::{self, LEVELS}};
 use rayon::prelude::*;
 use std::{collections::HashMap, io::Write, time::Instant};
 
+/// Windows'un ayiricisi 22 is parcaciginda kilitleniyor (karo basina 0,02 sn yerine 4 sn).
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 // Alan siniflari, cizim sirasiyla
 mod fc { pub const RESIDENTIAL: u8 = 0; pub const INDUSTRIAL: u8 = 1; pub const CAMPUS: u8 = 2; pub const GRASS: u8 = 3;
     pub const FOREST: u8 = 4; pub const SAND: u8 = 5; pub const AIRPORT: u8 = 6; pub const WATER: u8 = 7; pub const BUILDING: u8 = 8; }
@@ -88,7 +92,7 @@ fn sea(path: &str) -> Vec<Poly> {
         let len = i32::from_be_bytes(d[at + 4..at + 8].try_into().unwrap()) as usize * 2;
         let r = at + 8;
         at = r + len;
-        if i(r) != 5 || f(r + 20) < 24.0 || f(r + 4) > 46.0 || f(r + 28) < 34.0 || f(r + 12) > 44.0 { continue; }
+        if i(r) != 5 || f(r + 20) < 22.0 || f(r + 4) > 48.0 || f(r + 28) < 33.0 || f(r + 12) > 47.5 { continue; }
         let (np, n) = (i(r + 36), i(r + 40));
         let pts = r + 44 + np * 4;
         let rings: Vec<Vec<Pt>> = (0..np).map(|k| {
@@ -170,7 +174,7 @@ fn shrink(g: Vec<Vec<Pt>>, unit: i64, out: &mut Vec<Vec<Vec<Pt>>>) {
     }
 }
 
-fn encode(z: u32, x: u32, y: u32, items: &mut [Piece], labels: &[Label]) -> Vec<u8> {
+fn encode(z: u32, x: u32, y: u32, items: &[Piece], labels: &[Label]) -> Vec<u8> {
     let mut o = Vec::new();
     let loc = |p: &Pt| tile::local(*p, z, x, y);
     let mut fills: Vec<(&u8, &Vec<Vec<Pt>>)> = items.iter().filter_map(|(_, i)| if let Item::Fill(c, g) = i { Some((c, g)) } else { None }).collect();
@@ -267,7 +271,7 @@ fn main() {
         match tag(t, "railway") { Some("rail") if tag(t, "service").is_none() => add(lc::RAIL, 10, "", ""), Some("rail" | "light_rail" | "subway" | "tram") => add(lc::RAIL, 14, "", ""), _ => {} }
         match tag(t, "waterway") { Some("river") => add(lc::RIVER, 8, name(t).unwrap_or(""), ""), Some("canal") => add(lc::RIVER, 12, "", ""), Some("stream") => add(lc::STREAM, 14, "", ""), _ => {} }
         if tag(t, "aeroway") == Some("runway") { add(lc::RUNWAY, 10, "", ""); }
-        if let Some(&c) = border.get(&w.id) { add(c, 6, "", ""); }
+        if let Some(&c) = border.get(&w.id).filter(|_| tag(t, "maritime") != Some("yes")) { add(c, 6, "", ""); }
         v
     }).collect();
 
@@ -345,7 +349,15 @@ fn main() {
         }));
         pieces.par_sort_by_key(|p| p.0);
         eprintln!("[{:.0}s] z{z}: siralandi", t.elapsed().as_secs_f32());
-        let tiles: Vec<(u64, Vec<u8>, usize)> = pieces.par_chunk_by_mut(|a, b| a.0 == b.0).map(|c| {
+        let mut ranges = Vec::new();
+        let mut a = 0;
+        while a < pieces.len() {
+            let b = a + pieces[a..].partition_point(|p| p.0 == pieces[a].0);
+            ranges.push((a, b));
+            a = b;
+        }
+        let tiles: Vec<(u64, Vec<u8>, usize)> = ranges.into_par_iter().with_max_len(1).map(|(a, b)| {
+            let c = &pieces[a..b];
             let k = c[0].0;
             let (t0, n) = (Instant::now(), c.len());
             let raw = encode(z, (k >> 24 & 0xff_ffff) as u32, (k & 0xff_ffff) as u32, c, &labels);

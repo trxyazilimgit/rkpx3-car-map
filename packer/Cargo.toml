@@ -8,6 +8,7 @@ osmpbf = "0.3.8"
 rayon = "1"
 earcutr = "0.5"
 flate2 = "1"
+mimalloc = { version = "0.1", default-features = false }
 
 [profile.release]
 debug = 1

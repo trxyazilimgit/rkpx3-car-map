@@ -16,6 +16,10 @@ $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = "$llvm\clang.exe"
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = '-Clink-arg=--target=aarch64-linux-android21 -Clink-arg=-Wl,--no-undefined -Clink-arg=-Wl,-z,max-page-size=16384'
 $env:CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER = "$llvm\clang.exe"
 $env:CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS = '-Clink-arg=--target=x86_64-linux-android21 -Clink-arg=-Wl,--no-undefined'
+# ring (TLS) kucuk C/assembly parcalari derler
+foreach ($t in @(@('armv7_linux_androideabi','armv7a-linux-androideabi19'), @('aarch64_linux_android','aarch64-linux-android21'), @('x86_64_linux_android','x86_64-linux-android21'))) {
+    Set-Item "env:CC_$($t[0])" "$llvm\clang.exe"; Set-Item "env:AR_$($t[0])" "$llvm\llvm-ar.exe"; Set-Item "env:CFLAGS_$($t[0])" "--target=$($t[1])"
+}
 function Assert-Ok($what) { if ($LASTEXITCODE -ne 0) { throw "$what basarisiz ($LASTEXITCODE)" } }
 
 # armv7: araba (Android 4.4), arm64: guncel telefonlar

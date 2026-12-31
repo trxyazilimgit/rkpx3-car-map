@@ -23,11 +23,12 @@ import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 import java.io.File;
 
 @SuppressWarnings("deprecation")
-public class MainActivity extends Activity implements LocationListener, GpsStatus.Listener {
+public class MainActivity extends Activity implements LocationListener, GpsStatus.Listener, Updater.Listener {
     private static boolean mapOpen; // Rust tarafi etkinlikten uzun yasar
     private final Handler handler = new Handler();
     private Ui ui;
@@ -39,6 +40,13 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
     private long lastFix;
     private boolean permissionAsked;
     private String mapPath = "";
+    private Updater updater;
+    private Updater.Info mapInfo, appInfo;
+    private String downloadError;
+    private long lastCheck;
+    private ProgressBar bar;
+    private LinearLayout banner;
+    private TextView again, bannerText, bannerButton, bannerClose;
 
     private Ui.Compass compass;
     private LinearLayout speedCard, zoomCard, missing;
@@ -53,6 +61,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         ui = new Ui(this);
         ui.night = prefs.getBoolean("gece", false);
         map = new MapView(this);
+        updater = new Updater(this, prefs, this);
         build();
         paint();
         setFollow(prefs.getInt("takip", 1));
@@ -112,7 +121,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         speedCard.addView(speed);
         speedCard.addView(unit);
         speedCard.setOnLongClickListener(v -> { report(); return true; });
-        root.addView(speedCard, at(ui.dp(104), ui.dp(96), Gravity.BOTTOM | Gravity.LEFT, 12, 0, 0, 26));
+        root.addView(speedCard, at(ui.dp(104), ui.dp(96), Gravity.BOTTOM | Gravity.LEFT, 12, 0, 0, 12));
 
         // Ust orta: GPS durumu (konum gelince kaybolur)
         chip = ui.label(this, 16, ui.medium);
@@ -121,7 +130,9 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
 
         credit = ui.label(this, 10, ui.medium);
         credit.setText("© OpenStreetMap katkıcıları");
-        root.addView(credit, at(wrap, wrap, Gravity.BOTTOM | Gravity.LEFT, 16, 0, 0, 7));
+        root.addView(credit, at(wrap, wrap, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 7));
+        // Kaynak acilista gosterilir, sonra haritayi mesgul etmez; Cihaz bilgisi'nde hep durur.
+        credit.animate().alpha(0).setStartDelay(5000).setDuration(600);
 
         // Harita dosyasi yoksa
         missing = new LinearLayout(this);
@@ -135,17 +146,47 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         missingTitle = ui.label(this, 22, ui.bold);
         missingText = ui.label(this, 16, ui.medium);
         missingText.setLineSpacing(0, 1.25f);
-        TextView again = ui.label(this, 17, ui.medium);
+        again = ui.label(this, 17, ui.medium);
         again.setText("Tekrar dene");
         again.setTextColor(0xFFFFFFFF);
         again.setBackgroundDrawable(ui.button(Ui.BLUE, 0xFF1558B0, 26));
-        again.setOnClickListener(v -> openMap());
+        again.setOnClickListener(v -> {
+            if (updater.busy) Native.cancel();
+            else if (mapInfo != null) startMap();
+            else { openMap(); checkUpdates(true); }
+        });
+        bar = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setVisibility(View.GONE);
         missing.addView(i);
         for (TextView t : new TextView[] { missingTitle, missingText }) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(wrap, wrap); p.topMargin = ui.dp(10); missing.addView(t, p); }
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ui.dp(190), ui.dp(58));
+        LinearLayout.LayoutParams pb = new LinearLayout.LayoutParams(ui.dp(280), ui.dp(10));
+        pb.topMargin = ui.dp(14);
+        missing.addView(bar, pb);
         p.topMargin = ui.dp(18);
         missing.addView(again, p);
         missing.setVisibility(View.GONE);
+
+        // Guncelleme seridi
+        banner = new LinearLayout(this);
+        banner.setGravity(Gravity.CENTER_VERTICAL);
+        banner.setPadding(ui.dp(22), ui.dp(9), ui.dp(12), ui.dp(11));
+        bannerText = ui.label(this, 16, ui.medium);
+        bannerButton = ui.label(this, 16, ui.medium);
+        bannerButton.setTextColor(0xFFFFFFFF);
+        bannerButton.setBackgroundDrawable(ui.button(Ui.BLUE, 0xFF1558B0, 24));
+        bannerButton.setClickable(true);
+        bannerClose = ui.icon(this, "\ue5cd", "Sonra");
+        bannerClose.setTextSize(22);
+        bannerClose.setOnClickListener(v -> { if (updater.busy) Native.cancel(); banner.setVisibility(View.GONE); });
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ui.dp(120), ui.dp(52));
+        bp.leftMargin = ui.dp(16);
+        banner.addView(bannerText);
+        banner.addView(bannerButton, bp);
+        banner.addView(bannerClose, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
+        banner.setVisibility(View.GONE);
+        root.addView(banner, at(wrap, wrap, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 84, 14, 84, 0));
         root.addView(missing, at(wrap, wrap, Gravity.CENTER, 24, 24, 24, 24));
         setContentView(root);
     }
@@ -157,8 +198,9 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         zoomLine.setBackgroundColor(night ? 0x33FFFFFF : 0x1F000000);
         speedCard.setBackgroundDrawable(ui.round(ui.card(), 24));
         chip.setBackgroundDrawable(ui.round(ui.card(), 26));
+        banner.setBackgroundDrawable(ui.round(ui.card(), 32));
         missing.setBackgroundDrawable(ui.round(ui.card(), 28));
-        for (TextView t : new TextView[] { nightButton, plus, minus, speed, chip, missingTitle }) t.setTextColor(ui.text());
+        for (TextView t : new TextView[] { nightButton, plus, minus, speed, chip, missingTitle, bannerText, bannerClose }) t.setTextColor(ui.text());
         for (TextView t : new TextView[] { unit, credit, missingText }) t.setTextColor(ui.muted());
         nightButton.setText(night ? Ui.SUN : Ui.MOON);
         nightButton.setContentDescription(night ? "Gündüz modu" : "Gece modu");
@@ -193,6 +235,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         @Override public void run() {
             sync();
             status();
+            checkUpdates(false);
             handler.postDelayed(this, 120);
         }
     };
@@ -207,7 +250,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
             t = !allowed() ? "Konum izni verilmedi" : !on ? "GPS kapalı" : satSeen > 0 ? "GPS aranıyor · " + satUsed + "/" + satSeen + " uydu" : "GPS aranıyor…";
         }
         if (t != null && !t.contentEquals(chip.getText())) chip.setText(t);
-        chip.setVisibility(t == null ? View.GONE : View.VISIBLE);
+        chip.setVisibility(t == null || banner.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
     }
 
     private void openMap() {
@@ -219,9 +262,64 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
             error = f.getPath() + "\n" + e;
         }
         missing.setVisibility(mapOpen ? View.GONE : View.VISIBLE);
-        missingTitle.setText(error == null ? "Harita dosyası bulunamadı" : "Harita dosyası açılamadı");
-        missingText.setText(error != null ? error : MapFile.NAME + " dosyasını USB bellekteki\ncarHarita klasörüne koyup takın.");
+        if (error != null) downloadError = error;
+        showMissing();
         map.requestRender();
+    }
+
+    // ---- indirme ve guncelleme ----
+    private void showMissing() {
+        if (mapOpen) return;
+        bar.setVisibility(View.GONE);
+        missingTitle.setText(downloadError != null ? "Harita yüklenemedi" : mapInfo != null ? "Türkiye haritası" : "Harita gerekli");
+        missingText.setText(downloadError != null ? downloadError
+            : mapInfo != null ? "Bir kez indirilir, sonra internetsiz çalışır.\nBoyut: " + (mapInfo.size >> 20) + " MB"
+            : !updater.online() ? "İndirmek için internete bağlanın ya da\n" + MapFile.NAME + " dosyasını USB bellekle takın."
+            : "Harita sunucusuna bakılıyor…");
+        again.setText(mapInfo != null ? downloadError != null ? "Devam et" : "İndir" : "Tekrar dene");
+    }
+    private void startMap() { downloadError = null; updater.download(mapInfo, true); }
+    private void checkUpdates(boolean now) {
+        // Internet gelene kadar sik, sonra 6 saatte bir.
+        long t = SystemClock.elapsedRealtime();
+        if (!updater.online() || !now && lastCheck != 0 && t - lastCheck < (mapOpen ? 6 * 3600_000L : 20_000L)) return;
+        lastCheck = t;
+        updater.check(mapOpen);
+    }
+    @Override public void onMap(Updater.Info i) {
+        mapInfo = i;
+        if (!mapOpen) {
+            showMissing();
+            // Kotali baglantida (telefon verisi) once sor.
+            if (!updater.metered() && downloadError == null) startMap();
+        } else banner("Yeni harita hazır · " + (i.size >> 20) + " MB", "Güncelle", this::startMap);
+    }
+    @Override public void onApp(Updater.Info i) {
+        appInfo = i;
+        banner("Yeni sürüm " + i.name + " hazır", "Güncelle", () -> updater.download(appInfo, false));
+    }
+    private void banner(String text, String button, final Runnable action) {
+        bannerText.setText(text);
+        bannerButton.setText(button);
+        bannerButton.setVisibility(button.isEmpty() ? View.GONE : View.VISIBLE);
+        bannerButton.setOnClickListener(v -> action.run());
+        banner.setVisibility(View.VISIBLE);
+    }
+    @Override public void onProgress(boolean isMap, long done, long total) {
+        int percent = (int) (done * 100 / total);
+        if (isMap && !mapOpen) {
+            missingTitle.setText("Harita indiriliyor  %" + percent);
+            missingText.setText((done >> 20) + " / " + (total >> 20) + " MB");
+            again.setText("Duraklat");
+            bar.setVisibility(View.VISIBLE);
+            bar.setProgress((int) (done * 1000 / total));
+        } else banner((isMap ? "Harita" : "Güncelleme") + " indiriliyor  %" + percent, "", () -> { });
+    }
+    @Override public void onDone(boolean isMap, String error) {
+        if (isMap && !mapOpen) { downloadError = error; if (error == null) openMap(); else showMissing(); return; }
+        if (error != null) banner(error, "Tekrar", () -> updater.download(isMap ? mapInfo : appInfo, isMap));
+        else if (isMap) { banner.setVisibility(View.GONE); mapOpen = false; openMap(); }
+        else { banner("Güncelleme indirildi", "Yükle", updater::install); updater.install(); }
     }
 
     /** Hiz kartina uzun basinca: cihaz bilgisi (arabadaki deneme icin). */
@@ -238,7 +336,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
             + "\nEkran: " + m.widthPixels + "x" + m.heightPixels + " @" + m.densityDpi
             + "\nGPU: " + map.gpu + "\nFPS (son hareket): " + Math.round(map.fps)
             + "\nRAM: " + (mi.availMem >> 20) + " / " + (mi.totalMem >> 20) + " MB boş, uygulama " + (android.os.Debug.getPss() >> 10) + " MB"
-            + "\nGPS uydu: " + satUsed + "/" + satSeen + "\nHarita: " + mapPath).show();
+            + "\nGPS uydu: " + satUsed + "/" + satSeen + "\nHarita: " + mapPath + "\nHarita verisi: © OpenStreetMap katkıcıları (ODbL)").show();
     }
 
     // ---- konum ----

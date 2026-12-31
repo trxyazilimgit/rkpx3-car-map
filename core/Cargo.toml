@@ -17,3 +17,5 @@ strip = true
 [dependencies]
 fontdue = "=0.9.3"
 miniz_oxide = "0.8"
+ring = "0.17"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }

@@ -2,7 +2,7 @@
 
 Rockchip PX3 (RK3188, Android 4.4.4) araç multimedyaları için Türkiye odaklı, çevrimdışı çalışan harita uygulaması. Aynı APK güncel Android telefonlarda da çalışır.
 
-**Durum:** geliştiriliyor. Harita çizimi ve konum takibi yazıldı; arama, rota, sesli yönlendirme ve otomatik güncelleme sırada. Araçta henüz denenmedi.
+**Durum:** geliştiriliyor. Harita çizimi, konum takibi ve indirme/güncelleme altyapısı yazıldı; arama, rota ve sesli yönlendirme sırada. Araçta henüz denenmedi.
 
 | Klasör | İçerik |
 |---|---|

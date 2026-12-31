@@ -219,7 +219,9 @@ impl Map {
             if d.abs() < 0.1 { self.cam.bearing = g; self.bearing_goal = None; } else { self.cam.bearing = (self.cam.bearing + d * ease(6.0)).rem_euclid(360.0); moving = true; }
         }
         let goal = if self.follow == Follow::Drive { -0.42 } else { 0.0 };
-        for (v, g) in [(&mut self.cam.tilt, self.tilt_goal), (&mut self.cam.offset, goal)] {
+        // Uzaktan bakista egim anlamsiz
+        let tilt = if self.cam.zoom < 11.5 { 0.0 } else { self.tilt_goal };
+        for (v, g) in [(&mut self.cam.tilt, tilt), (&mut self.cam.offset, goal)] {
             let d = g - *v;
             if d.abs() < 0.002 { *v = g; } else { *v += d * ease(6.0); moving = true; }
         }
