@@ -1,6 +1,6 @@
 //! OSM Turkiye -> turkiye.chm (cihazin dogrudan okudugu tek harita dosyasi)
 use flate2::{write::DeflateEncoder, Compression};
-use packer::{geom::*, osm::*, tile::{self, LEVELS}};
+use packer::{geom::*, osm::*, search, tile::{self, LEVELS}};
 use rayon::prelude::*;
 use std::{collections::HashMap, io::Write, time::Instant};
 
@@ -67,7 +67,7 @@ fn label_class(t: &Tags) -> Option<(u8, u8, u32)> {
         });
     }
     if tag(t, "natural") == Some("peak") { return Some((29, 20, 14)); }
-    if tag(t, "aeroway") == Some("aerodrome") { return Some((16, 100, 10)); }
+    if tag(t, "aeroway") == Some("aerodrome") { return Some((16, 190, 10)); }
     let c = match tag(t, "amenity").unwrap_or("") {
         "fuel" => (17, 90), "hospital" => (18, 95), "pharmacy" => (19, 60), "parking" => (20, 50), "place_of_worship" => (21, 55),
         "school" | "university" | "college" => (22, 50), "restaurant" | "fast_food" => (23, 35), "cafe" => (24, 32),
@@ -250,7 +250,8 @@ fn main() {
     let a: Vec<String> = std::env::args().collect();
     let [_, pbf, shp, out] = &a[..] else { panic!("kullanim: packer <pbf> <water.shp> <cikti.chm>") };
     let t = Instant::now();
-    let osm = Osm::load(pbf);
+    let osm: &'static Osm = Box::leak(Box::new(Osm::load(pbf)));
+    let route = std::thread::spawn(move || packer::route::build(osm));
     eprintln!("[{:.0}s] okundu: {} yol, {} iliski", t.elapsed().as_secs_f32(), osm.ways.len(), osm.rels.len());
 
     // Sinirlar: iliskideki yollarin en ust duzeyi kullanilir.
@@ -304,9 +305,17 @@ fn main() {
     }));
     eprintln!("[{:.0}s] {} etiket", t.elapsed().as_secs_f32(), labels.len());
 
+    let entries = labels.iter().map(|l| search::Entry { name: l.name.clone(), class: l.class, rank: l.rank, pos: l.pos }).collect();
+    let mut streets: Vec<(usize, search::Entry)> = lines.par_iter().filter(|l| l.class >= lc::SERVICE && !l.name.is_empty()).filter_map(|l| {
+        let pos = osm.pos(l.refs[l.refs.len() / 2])?;
+        Some((l.refs.len(), search::Entry { name: l.name.clone(), class: 128 + l.class, rank: 30 + (l.class - lc::SERVICE) * 7, pos }))
+    }).collect();
+    streets.par_sort_by(|a, b| (b.1.rank, b.0).cmp(&(a.1.rank, a.0)).then(a.1.pos.cmp(&b.1.pos)));
+    let find = std::thread::spawn(move || search::build(osm, entries, streets.into_iter().map(|s| s.1).collect()));
+
     let mut f = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(out).unwrap());
-    f.write_all(&[0u8; 32]).unwrap();
-    let (mut off, mut index) = (32u64, Vec::<(u64, u64, u32)>::new());
+    f.write_all(&[0u8; 64]).unwrap();
+    let (mut off, mut index) = (64u64, Vec::<(u64, u64, u32)>::new());
     // Gelistirme icin: PACK_LEVELS=12 gibi yalnizca secili seviyeler
     let only: Option<Vec<u32>> = std::env::var("PACK_LEVELS").ok().map(|v| v.split(',').map(|x| x.parse().unwrap()).collect());
     for z in LEVELS.into_iter().filter(|z| only.as_ref().map_or(true, |o| o.contains(z))) {
@@ -375,11 +384,24 @@ fn main() {
         for (k, d, _) in tiles { f.write_all(&d).unwrap(); index.push((k, off, d.len() as u32)); off += d.len() as u64; }
     }
     for (k, o, l) in &index { f.write_all(&k.to_le_bytes()).unwrap(); f.write_all(&o.to_le_bytes()).unwrap(); f.write_all(&l.to_le_bytes()).unwrap(); }
+    // Ek bolumler mmap ile okunur: 64 KB hizali.
+    let mut end = off + index.len() as u64 * 20;
+    let mut table = vec![];
+    for s in [find.join().unwrap(), route.join().unwrap()] {
+        let at = end.next_multiple_of(65536);
+        f.write_all(&vec![0; (at - end) as usize]).unwrap();
+        f.write_all(&s).unwrap();
+        table.push((at, s.len() as u64));
+        end = at + s.len() as u64;
+    }
+    assert!(end < 1 << 31, "dosya 2 GB sinirini asti");
     f.flush().unwrap();
     // Baslik en son: yarim kalan dosya gecerli sayilmaz.
     use std::os::windows::fs::FileExt;
     let mut h = Vec::new();
-    h.extend(b"CHM1"); h.extend(1u32.to_le_bytes()); h.extend(off.to_le_bytes()); h.extend((index.len() as u32).to_le_bytes()); h.resize(32, 0);
+    h.extend(b"CHM1"); h.extend(2u32.to_le_bytes()); h.extend(off.to_le_bytes()); h.extend((index.len() as u32).to_le_bytes()); h.resize(24, 0);
+    for (a, l) in table { h.extend(a.to_le_bytes()); h.extend(l.to_le_bytes()); }
+    h.resize(64, 0);
     f.get_ref().seek_write(&h, 0).unwrap();
-    eprintln!("[{:.0}s] bitti: {:.1} MB, {} karo", t.elapsed().as_secs_f32(), (off + index.len() as u64 * 20) as f64 / 1e6, index.len());
+    eprintln!("[{:.0}s] bitti: {:.1} MB, {} karo", t.elapsed().as_secs_f32(), end as f64 / 1e6, index.len());
 }

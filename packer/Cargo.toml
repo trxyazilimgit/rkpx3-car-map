@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+carharita = { path = "../core" }
 osmpbf = "0.3.8"
 rayon = "1"
 earcutr = "0.5"

@@ -1,5 +1,5 @@
 //! Harita motoru: karo yukleme, cizim, etiketler, konum takibi.
-use crate::{camera::*, gl, pack::{self, Pack}, style::*, text::*, tile::{self, Tile}};
+use crate::{camera::*, gl, line::Line, nav::Nav, route::Route, pack::{self, Pack}, style::*, text::*, tile::{self, Tile}};
 use std::{collections::{HashMap, HashSet}, ffi::{c_char, c_void}, sync::{mpsc, Arc, Condvar, Mutex}, time::Instant};
 
 const LEVELS: [u32; 5] = [6, 8, 10, 12, 14];
@@ -56,6 +56,7 @@ pub struct Map {
     ground: Program, text_prog: (u32, i32), text_vbo: u32, quad: (u32, u32), text: Text,
     fix: Option<Fix>, puck: Option<(f64, f64, f64)>,
     fling: (f64, f64), target: Option<(f64, f64, f64)>, // hedef yakinlik ve sabit kalacak ekran noktasi
+    pub nav: Option<Nav>, reroute: bool, routes: Vec<(Route, Line)>, picked: usize, pin: Option<(f64, f64)>, route_vbo: u32, touched: Option<Instant>,
     tilt_goal: f64, bearing_goal: Option<f64>, last: Instant, shown: HashSet<u64>, pub ready: bool,
 }
 
@@ -88,6 +89,8 @@ unsafe fn buffer<T>(target: u32, d: &[T], usage: u32) -> u32 {
     gl::glBufferData(target, std::mem::size_of_val(d) as isize, d.as_ptr().cast(), usage);
     b
 }
+const WORLD: f64 = 2147483648.0;
+fn int(p: (f64, f64)) -> (i32, i32) { ((p.0 * WORLD) as i32, (p.1 * WORLD) as i32) }
 fn angle_diff(a: f64, b: f64) -> f64 { (b - a + 540.0).rem_euclid(360.0) - 180.0 }
 
 impl Map {
@@ -97,6 +100,7 @@ impl Map {
         Map { cam: Camera { x, y, zoom: 5.0, bearing: 0.0, tilt: 0.0, w: 1.0, h: 1.0, density: 1.0, offset: 0.0 },
             night: false, follow: Follow::Off, loader: None, tiles: HashMap::new(), frame: 0, ground: no, text_prog: (0, 0), text_vbo: 0, quad: (0, 0),
             text: Text::new(), fix: None, puck: None, fling: (0.0, 0.0), target: None, tilt_goal: 0.0, bearing_goal: None,
+            nav: None, reroute: false, routes: vec![], picked: 0, pin: None, route_vbo: 0, touched: None,
             last: Instant::now(), shown: HashSet::new(), ready: false }
     }
     pub fn open(&mut self, path: &str) -> Result<(), String> {
@@ -117,6 +121,7 @@ impl Map {
         let v = [(0, 0), (e, 0), (e, e), (0, e)].map(|(x, y)| tile::Vertex { x, y, nx: 0, ny: 0, pad: [0; 2] });
         self.quad = (buffer(gl::ARRAY_BUFFER, &v, gl::STATIC_DRAW), buffer(gl::ELEMENT_ARRAY_BUFFER, &[0u16, 1, 2, 0, 2, 3], gl::STATIC_DRAW));
         gl::glGenBuffers(1, &mut self.text_vbo);
+        gl::glGenBuffers(1, &mut self.route_vbo);
         self.text.reset(density as f32);
         gl::glEnable(gl::BLEND);
         gl::glBlendFunc(gl::SRC_ALPHA, gl::ONE_MINUS_SRC_ALPHA);
@@ -151,9 +156,10 @@ impl Map {
             self.cam.y += a.1 - b.1;
         }
     }
-    pub fn pinch(&mut self, factor: f64, sx: f64, sy: f64) { self.target = None; self.zoom_at(self.cam.zoom + factor.max(0.01).log2(), sx, sy); }
+    pub fn pinch(&mut self, factor: f64, sx: f64, sy: f64) { self.target = None; self.touched = Some(Instant::now()); self.zoom_at(self.cam.zoom + factor.max(0.01).log2(), sx, sy); }
     pub fn rotate(&mut self, deg: f64) { if self.follow == Follow::Drive { self.follow = Follow::Off; } self.bearing_goal = None; self.cam.bearing = (self.cam.bearing + deg).rem_euclid(360.0); }
     pub fn zoom_step(&mut self, by: f64, sx: f64, sy: f64) {
+        self.touched = Some(Instant::now());
         let from = self.target.map_or(self.cam.zoom, |t| t.0);
         self.target = Some(((from + by).clamp(3.5, 19.0), sx, sy));
     }
@@ -168,8 +174,69 @@ impl Map {
         }
     }
     pub fn north_up(&mut self) { if self.follow == Follow::Drive { self.follow = Follow::North; } self.tilt_goal = 0.0; self.bearing_goal = Some(0.0); }
+    /// Aramada uzaklik icin: konum, yoksa ekran merkezi
+    pub fn here(&self) -> (i32, i32) { let p = self.fix.map_or((self.cam.x, self.cam.y), |f| (f.x, f.y)); int(p) }
+    /// Rota baslangici ve gidis yonu (dururken bilinmez: -1)
+    pub fn origin(&self) -> Option<((i32, i32), f64)> { self.fix.map(|f| (int((f.x, f.y)), if f.speed > 2.0 { f.bearing } else { -1.0 })) }
+    pub fn set_routes(&mut self, r: Vec<Route>) {
+        self.picked = 0;
+        self.reroute = false;
+        self.routes = r.into_iter().map(|r| { let l = Line::new(&r); (r, l) }).collect();
+        if self.nav.is_none() { self.fit(); }
+    }
+    pub fn select(&mut self, i: usize) { if i < self.routes.len() { self.picked = i; self.fit(); } }
+    /// Secili rota, soldaki panelin yaninda kalan alana sigar.
+    fn fit(&mut self) {
+        let Some((r, _)) = self.routes.get(self.picked) else { return };
+        let (mut a, mut b) = ((f64::MAX, f64::MAX), (f64::MIN, f64::MIN));
+        for p in &r.pts { let p = (p.0 as f64 / WORLD, p.1 as f64 / WORLD); a = (a.0.min(p.0), a.1.min(p.1)); b = (b.0.max(p.0), b.1.max(p.1)); }
+        self.follow = Follow::Off;
+        self.fling = (0.0, 0.0);
+        (self.tilt_goal, self.bearing_goal, self.target) = (0.0, Some(0.0), None);
+        let d = self.cam.density;
+        let wide = self.cam.w > self.cam.h;
+        let (left, bottom) = if wide { (400.0 * d, 0.0) } else { (0.0, self.cam.h * 0.42) };
+        let (w, h) = ((self.cam.w - left - 150.0 * d).max(80.0), (self.cam.h - bottom - 90.0 * d).max(80.0));
+        let z = (w / (b.0 - a.0).max(1e-7)).min(h / (b.1 - a.1).max(1e-7)) / 512.0 / d;
+        self.cam.zoom = z.log2().clamp(4.0, 16.5);
+        let s = self.cam.scale();
+        self.cam.bearing = 0.0;
+        self.cam.x = (a.0 + b.0) / 2.0 - (left / 2.0 - 40.0 * d * wide as u8 as f64) / s;
+        self.cam.y = (a.1 + b.1) / 2.0 + (bottom / 2.0) / s;
+    }
+    pub fn start_nav(&mut self) -> bool {
+        let Some((r, _)) = self.routes.get(self.picked) else { return false };
+        self.nav = Some(Nav::new(r.clone(), false));
+        let keep = self.routes.swap_remove(self.picked);
+        self.routes = vec![keep];
+        self.picked = 0;
+        self.set_follow(Follow::Drive);
+        true
+    }
+    pub fn clear_route(&mut self) { self.nav = None; self.reroute = false; self.routes.clear(); self.pin = None; }
+    pub fn set_pin(&mut self, lat: f64, lon: f64, look: bool) {
+        let p = project(lat, lon);
+        self.pin = Some(p);
+        if look { self.follow = Follow::Off; self.fling = (0.0, 0.0); (self.cam.x, self.cam.y) = p; self.cam.zoom = self.cam.zoom.clamp(15.0, 17.0); self.target = None; (self.tilt_goal, self.bearing_goal) = (0.0, Some(0.0)); }
+    }
+    pub fn nav_state(&mut self) -> String {
+        let Some(n) = &mut self.nav else { return String::new() };
+        let voice = std::mem::take(&mut n.voice).join(",");
+        let i = n.next();
+        let s = &n.route.steps[i];
+        let then = n.route.steps.get(i + 1).filter(|t| t.at - s.at < 400.0).map_or(String::new(), |t| t.kind.clip());
+        let road = if s.road.is_empty() { n.route.span(n.at).name.clone() } else { s.road.clone() };
+        format!("{}\t{:.0}\t{}\t{}\t{:.0}\t{:.0}\t{}\t{}\t{}\t{}", s.kind.clip(), (s.at - n.at).max(0.0), road.replace(['\t', '\n'], " "), then,
+            (n.route.meters - n.at).max(0.0), n.route.remaining(n.at), n.limit(), n.arrived as u8, std::mem::take(&mut self.reroute) as u8, voice)
+    }
     pub fn location(&mut self, lat: f64, lon: f64, bearing: f64, speed: f64, acc: f64) {
-        let (x, y) = project(lat, lon);
+        let (mut x, mut y) = project(lat, lon);
+        let mut bearing = bearing;
+        if let Some(n) = &mut self.nav {
+            if n.update(int((x, y)), speed, if speed > 2.0 { bearing } else { -1.0 }, acc) { self.reroute = true; n.voice.push("x_yeniden".into()); }
+            // Rotadayken ok yola oturur.
+            if let Some((q, b)) = n.snapped { (x, y) = (q.0 as f64 / WORLD, q.1 as f64 / WORLD); if speed > 1.5 { bearing = b; } }
+        }
         // Dururken GPS yonu guvenilmez; son yon korunur.
         let old = self.fix.map(|f| f.bearing).unwrap_or(0.0);
         let bearing = if speed > 1.5 && bearing >= 0.0 { bearing } else { old };
@@ -208,6 +275,14 @@ impl Map {
                 self.cam.x += dx * k;
                 self.cam.y += dy * k;
                 if self.follow == Follow::Drive { self.bearing_goal = Some(p.2); }
+            }
+        }
+        if let (Some(n), Some(f), Follow::Drive) = (&self.nav, self.fix, self.follow) {
+            // Hizlandikca uzaklas, donus yaklasinca yakinlas; elle ayardan sonra 10 sn dokunma.
+            if self.touched.map_or(true, |t| t.elapsed().as_secs() > 10) {
+                let near = n.route.steps[n.next()].at - n.at < 220.0;
+                let goal = (17.2 - ((f.speed - 9.0) / 25.0).clamp(0.0, 1.0) * 1.9 + if near { 0.5 } else { 0.0 }).min(17.6);
+                if (goal - self.cam.zoom).abs() > 0.05 { let z = self.cam.zoom + (goal - self.cam.zoom) * ease(0.9); let (w, h) = (self.cam.w / 2.0, self.cam.h / 2.0); self.target = None; self.zoom_at(z, w, h); moving = true; }
             }
         }
         if let Some((z, x, y)) = self.target {
@@ -313,10 +388,12 @@ impl Map {
         for i in 0..2 { gl::glEnableVertexAttribArray(i); }
         for i in 2..4 { gl::glDisableVertexAttribArray(i); }
         for (a, tiles) in show.iter().enumerate().filter(|(_, t)| !t.is_empty()) { self.group(th, LEVELS[a], tiles, if a == li { &buildings } else { &[] }); }
+        self.route_lines();
         self.evict();
 
         self.text.begin();
         self.puck(th);
+        self.pin_icon();
         let under = self.text.out.len();
         self.labels(th, level, &show[li]);
         // Konum oku yazilarin ustunde kalsin.
@@ -387,6 +464,41 @@ impl Map {
         }
         for class in 8..16u8 { if width(class, z) > 2.2 { stroke(class, th.casing[class as usize], 1.6); } }
         for class in 6..16u8 { stroke(class, th.lines[class as usize], 0.0); }
+    }
+
+    /// Secenekler gri, secili rota mavi; gecilen kisim silinir.
+    unsafe fn route_lines(&mut self) {
+        if self.routes.is_empty() { return; }
+        let (scale, d) = (self.cam.scale(), self.cam.density);
+        let radius = self.cam.w.max(self.cam.h) * if self.cam.tilt > 5.0 { 2.6 } else { 0.9 };
+        let m = self.cam.matrix(self.cam.x, self.cam.y, 1.0 / scale).map(|v| v as f32);
+        gl::glUniformMatrix3fv(self.ground.m, 1, 0, m.as_ptr());
+        gl::glBindBuffer(gl::ARRAY_BUFFER, self.route_vbo);
+        let order = (0..self.routes.len()).filter(|i| *i != self.picked).chain([self.picked]);
+        for i in order {
+            let main = i == self.picked;
+            let (at, start) = match (&self.nav, self.puck) { (Some(n), Some(p)) if n.snapped.is_some() => (n.at + 8.0, Some(int((p.0, p.1)))), (Some(n), _) => (n.at, None), _ => (-1.0, None) };
+            let mut v: Vec<[f32; 4]> = Vec::new();
+            self.routes[i].1.mesh(self.cam.zoom, (self.cam.x, self.cam.y), scale, radius, at, start, &mut v);
+            if v.is_empty() { continue; }
+            gl::glBufferData(gl::ARRAY_BUFFER, std::mem::size_of_val(&v[..]) as isize, v.as_ptr().cast(), gl::STREAM_DRAW);
+            gl::glVertexAttribPointer(0, 2, gl::FLOAT, 0, 16, std::ptr::null());
+            gl::glVertexAttribPointer(1, 2, gl::FLOAT, 0, 16, 8 as *const c_void);
+            let w = ((self.cam.zoom - 8.0) * 0.55 + 6.0).clamp(5.5, 11.0) * d;
+            let (edge, fill) = match (main, self.night) { (true, false) => (0x1557B0, 0x3B87F5), (true, true) => (0x0E2F5E, 0x4C93FF), (false, false) => (0x8796AA, 0xB4C0CF), _ => (0x2B3648, 0x5A6A82) };
+            for (c, w) in [(edge, w + 3.0 * d), (fill, w)] {
+                self.color(c, 1.0);
+                gl::glUniform1f(self.ground.half, (w / 2.0) as f32);
+                gl::glDrawArrays(gl::TRIANGLES, 0, v.len() as i32);
+            }
+        }
+    }
+    fn pin_icon(&mut self) {
+        let end = self.routes.get(self.picked).and_then(|r| r.0.pts.last()).map(|p| (p.0 as f64 / WORLD, p.1 as f64 / WORLD));
+        let Some(p) = self.pin.or(end) else { return };
+        let Some((x, y)) = self.cam.to_screen(p.0, p.1) else { return };
+        let px = (44.0 * self.cam.density).round() as u16;
+        self.text.put_rotated('\u{e55f}', px, x as f32, y as f32 - px as f32 * 0.42, (1.0, 0.0), 0.0, rgba(0xE0483E, 1.0), rgba(0xFFFFFF, 1.0));
     }
 
     fn puck(&mut self, th: &Theme) {

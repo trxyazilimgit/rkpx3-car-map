@@ -16,6 +16,8 @@ final class MapView extends GLSurfaceView implements GLSurfaceView.Renderer {
     private int fingers;
     private boolean rotating;
     private float turned;
+    interface Hold { void at(float x, float y); }
+    Hold onHold;
     volatile String gpu = "";
     volatile float fps;
     private int frames;
@@ -35,6 +37,7 @@ final class MapView extends GLSurfaceView implements GLSurfaceView.Renderer {
                 if (fingers <= 1) run(new Runnable() { public void run() { Native.fling(vx, vy); } });
                 return true;
             }
+            @Override public void onLongPress(MotionEvent e) { if (fingers <= 1 && onHold != null) onHold.at(e.getX(), e.getY()); }
             @Override public boolean onDoubleTap(final MotionEvent e) {
                 final float x = e.getX(), y = e.getY();
                 run(new Runnable() { public void run() { Native.zoomStep(1, x, y); } });

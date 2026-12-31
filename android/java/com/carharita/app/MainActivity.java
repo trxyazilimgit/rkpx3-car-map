@@ -28,7 +28,7 @@ import android.widget.TextView;
 import java.io.File;
 
 @SuppressWarnings("deprecation")
-public class MainActivity extends Activity implements LocationListener, GpsStatus.Listener, Updater.Listener {
+public class MainActivity extends Activity implements LocationListener, GpsStatus.Listener, Updater.Listener, Trip.Host {
     private static boolean mapOpen; // Rust tarafi etkinlikten uzun yasar
     private final Handler handler = new Handler();
     private Ui ui;
@@ -40,6 +40,11 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
     private long lastFix;
     private boolean permissionAsked;
     private String mapPath = "";
+    private Trip trip;
+    private boolean stale, fetched;
+    private Location anchor;
+    private float course = -1;
+    private int beat;
     private Updater updater;
     private Updater.Info mapInfo, appInfo;
     private String downloadError;
@@ -126,13 +131,16 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         // Ust orta: GPS durumu (konum gelince kaybolur)
         chip = ui.label(this, 16, ui.medium);
         chip.setPadding(ui.dp(22), ui.dp(12), ui.dp(22), ui.dp(14));
-        root.addView(chip, at(wrap, wrap, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 84, 14, 84, 0));
+        root.addView(chip, at(wrap, wrap, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 126, 0, 92, 30));
 
         credit = ui.label(this, 10, ui.medium);
         credit.setText("© OpenStreetMap katkıcıları");
         root.addView(credit, at(wrap, wrap, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 0, 0, 0, 7));
         // Kaynak acilista gosterilir, sonra haritayi mesgul etmez; Cihaz bilgisi'nde hep durur.
         credit.animate().alpha(0).setStartDelay(5000).setDuration(600);
+
+        trip = new Trip(this, ui, map, root, prefs, this);
+        map.onHold = (x, y) -> { if (!mapOpen) return; String[] p = Native.pick(x, y).split(";"); trip.point(Double.parseDouble(p[0]), Double.parseDouble(p[1])); };
 
         // Harita dosyasi yoksa
         missing = new LinearLayout(this);
@@ -186,7 +194,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         banner.addView(bannerButton, bp);
         banner.addView(bannerClose, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
         banner.setVisibility(View.GONE);
-        root.addView(banner, at(wrap, wrap, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 84, 14, 84, 0));
+        root.addView(banner, at(wrap, wrap, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 126, 0, 92, 24));
         root.addView(missing, at(wrap, wrap, Gravity.CENTER, 24, 24, 24, 24));
         setContentView(root);
     }
@@ -205,6 +213,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         nightButton.setText(night ? Ui.SUN : Ui.MOON);
         nightButton.setContentDescription(night ? "Gündüz modu" : "Gece modu");
         paintLocate();
+        trip.paint();
         map.run(() -> Native.night(night));
     }
 
@@ -234,8 +243,9 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
     private final Runnable tick = new Runnable() {
         @Override public void run() {
             sync();
+            if (beat++ % 2 == 0) trip.update();
             status();
-            checkUpdates(false);
+            if (trip.state != Trip.State.NAV) checkUpdates(false);
             handler.postDelayed(this, 120);
         }
     };
@@ -262,7 +272,9 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
             error = f.getPath() + "\n" + e;
         }
         missing.setVisibility(mapOpen ? View.GONE : View.VISIBLE);
-        if (error != null) downloadError = error;
+        // Eski surum veya yarim dosya: kendiliginden yenisi indirilir (bir kez).
+        if (error != null) { if (fetched) downloadError = error; stale = !fetched; } else stale = false;
+        trip.ready(mapOpen);
         showMissing();
         map.requestRender();
     }
@@ -273,12 +285,12 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         bar.setVisibility(View.GONE);
         missingTitle.setText(downloadError != null ? "Harita yüklenemedi" : mapInfo != null ? "Türkiye haritası" : "Harita gerekli");
         missingText.setText(downloadError != null ? downloadError
-            : mapInfo != null ? "Bir kez indirilir, sonra internetsiz çalışır.\nBoyut: " + (mapInfo.size >> 20) + " MB"
-            : !updater.online() ? "İndirmek için internete bağlanın ya da\n" + MapFile.NAME + " dosyasını USB bellekle takın."
+            : mapInfo != null ? (stale ? "Cihazdaki harita eski veya bozuk, yenisi indirilecek.\n" : "") + "Bir kez indirilir, sonra internetsiz çalışır.\nBoyut: " + (mapInfo.size >> 20) + " MB"
+            : !updater.online() ? (stale ? "Cihazdaki harita eski veya bozuk.\n" : "") + "İndirmek için internete bağlanın ya da\n" + MapFile.NAME + " dosyasını USB bellekle takın."
             : "Harita sunucusuna bakılıyor…");
         again.setText(mapInfo != null ? downloadError != null ? "Devam et" : "İndir" : "Tekrar dene");
     }
-    private void startMap() { downloadError = null; updater.download(mapInfo, true); }
+    private void startMap() { downloadError = null; fetched = true; updater.download(mapInfo, true); }
     private void checkUpdates(boolean now) {
         // Internet gelene kadar sik, sonra 6 saatte bir.
         long t = SystemClock.elapsedRealtime();
@@ -352,6 +364,16 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         } catch (Exception e) { chip.setText("GPS açılamadı"); }
         handler.post(tick);
     }
+    @Override public void shown(Trip.State s) {
+        // Suruste ekran sade kalsin; panel acikken hiz kutusu altindan tasmasin.
+        boolean drive = s == Trip.State.NAV;
+        nightButton.setVisibility(drive ? View.GONE : View.VISIBLE);
+        speedCard.setVisibility(drive || s == Trip.State.IDLE ? View.VISIBLE : View.GONE);
+        if (drive) { follow = 2; paintLocate(); }
+    }
+    @Override public void onBackPressed() { if (!trip.back()) super.onBackPressed(); }
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) { super.onConfigurationChanged(c); trip.layout(); }
+    @Override protected void onDestroy() { trip.voice.stop(); super.onDestroy(); }
     @Override protected void onPause() {
         handler.removeCallbacksAndMessages(null);
         try {
@@ -371,7 +393,12 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
     @Override public void onLocationChanged(final Location l) {
         lastFix = SystemClock.elapsedRealtime();
         speed.setText(String.valueOf(Math.round(l.getSpeed() * 3.6f)));
-        map.run(() -> Native.location(l.getLatitude(), l.getLongitude(), l.hasBearing() ? l.getBearing() : -1, l.getSpeed(), l.getAccuracy()));
+        // Bazi ucuz alicilar yon vermez ya da hep 0 verir: iki konumdan hesapla.
+        float moved = anchor == null ? 0 : anchor.distanceTo(l);
+        if (anchor == null || moved > 200) { anchor = l; course = -1; }
+        else if (moved > 8) { course = (anchor.bearingTo(l) + 360) % 360; anchor = l; }
+        final float bearing = l.hasBearing() && l.getBearing() != 0 ? l.getBearing() : course;
+        map.run(() -> Native.location(l.getLatitude(), l.getLongitude(), bearing, l.getSpeed(), l.getAccuracy()));
     }
     void onSatellites(int used, int seen) { satUsed = used; satSeen = seen; }
     @Override public void onGpsStatusChanged(int event) {

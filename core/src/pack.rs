@@ -17,7 +17,7 @@ impl Pack {
         let file = File::open(path)?;
         let mut h = [0u8; 32];
         file.read_exact_at(&mut h, 0)?;
-        if &h[..4] != b"CHM1" || u32_at(&h, 4) != 1 { return Err(bad("harita dosyasi bozuk veya eksik kopyalanmis")); }
+        if &h[..4] != b"CHM1" || u32_at(&h, 4) != 2 { return Err(bad("harita dosyasi bozuk veya eksik kopyalanmis")); }
         let (index_at, count) = (u64_at(&h, 8), u32_at(&h, 16) as usize);
         if file.metadata()?.len() < index_at + (count * REC) as u64 { return Err(bad("harita dosyasi eksik kopyalanmis")); }
         // Dizini kucuk parcalarla tara; tamami bellekte tutulmaz.

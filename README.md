@@ -2,11 +2,18 @@
 
 Rockchip PX3 (RK3188, Android 4.4.4) araç multimedyaları için Türkiye odaklı, çevrimdışı çalışan harita uygulaması. Aynı APK güncel Android telefonlarda da çalışır.
 
-**Durum:** geliştiriliyor. Harita çizimi, konum takibi ve indirme/güncelleme altyapısı yazıldı; arama, rota ve sesli yönlendirme sırada. Araçta henüz denenmedi.
+**Durum:** geliştiriliyor. Harita, konum takibi, arama, rota, sesli yönlendirme ve otomatik güncelleme yazıldı; emülatörde denendi, araçta henüz denenmedi.
+
+- İnternetsiz arama (adres, sokak, yer; Türkçe karakter yazmak gerekmez)
+- İnternetsiz rota: seçenekler, ücretli yollardan kaçınma, sapınca yeniden hesaplama
+- Türkçe sesli yönlendirme, hız sınırı ve sabit radar uyarısı
+- Harita ve uygulama güncellemeleri [Releases](https://github.com/trxyazilimgit/rkpx3-car-map/releases) üzerinden
+
+Hız sınırı, radar ve ücretli yol bilgisi OpenStreetMap'ten gelir; eksik olabilir. Trafik levhaları esastır.
 
 | Klasör | İçerik |
 |---|---|
-| `core/` | Rust çekirdek: harita çizimi (OpenGL ES 2.0), kamera, etiketler |
+| `core/` | Rust çekirdek: harita çizimi (OpenGL ES 2.0), arama, rota, yönlendirme |
 | `android/` | Android arayüzü |
 | `packer/` | OpenStreetMap verisini `turkiye.chm` dosyasına çeviren bilgisayar aracı |
 | `build.ps1` | APK derleyici (Windows; Rust 1.81, NDK r25c, build-tools 36.1.0) |

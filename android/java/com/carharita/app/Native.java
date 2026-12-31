@@ -20,11 +20,21 @@ final class Native {
     /** takip;yon;yakinlik;konumVar */
     static native String state();
     static native String gpu();
+    static native void selectRoute(int i);
+    static native boolean startNav();
+    static native void clearRoute();
+    static native void pin(double lat, double lon, boolean look);
+    static native String pick(float x, float y);
+    static native String navState();
     // Asagidakiler arka plan is parcaciginda cagrilir.
     /** Icerik; hatada "!" ile baslar. */
     static native String text(String url);
     static native String fetch(String url, String path, long size, String sha256);
     static native long progress();
+    static native String find(String query);
+    /** Hata "!" ile baslar. */
+    static native String route(double lat, double lon, boolean avoidToll);
+    static native boolean reroute(double lat, double lon, boolean avoidToll);
     static native void cancel();
     private Native() {}
 }

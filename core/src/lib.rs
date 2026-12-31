@@ -1,7 +1,12 @@
 //! JNI koprusu. Tum islevler GL is parcacigindan cagrilir; `state` haric.
 #![allow(clippy::missing_safety_doc)]
 mod camera;
+pub mod data;
+pub mod nav;
+pub mod route;
+pub mod search;
 #[cfg(target_os = "android")] mod gl;
+mod line;
 #[cfg(target_os = "android")] mod map;
 #[cfg(target_os = "android")] mod pack;
 #[cfg(target_os = "android")] mod style;
@@ -11,12 +16,33 @@ mod tile;
 
 #[cfg(target_os = "android")]
 mod jni {
-    use crate::{gl, map::{Follow, Map}};
-    use std::{ffi::{c_char, c_void, CStr, CString}, sync::Mutex};
+    use crate::{camera::unproject, data, gl, map::{Follow, Map}, nav::Nav, route::{Pt, Route, Router}, search::Search};
+    use std::{ffi::{c_char, c_void, CStr, CString}, sync::{Arc, Mutex}};
 
     type Env = *mut *const *const c_void;
     type Obj = *mut c_void;
     static MAP: Mutex<Option<Map>> = Mutex::new(None);
+
+    /// Arama ve rota harita kilidini tutmadan, arka planda calisir.
+    static ENGINE: Mutex<Option<Arc<(Search, Router)>>> = Mutex::new(None);
+    const W: f64 = 2147483648.0;
+    fn engine() -> Option<Arc<(Search, Router)>> { ENGINE.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+    fn point(lat: f64, lon: f64) -> Pt { let p = crate::camera::project(lat, lon); ((p.0 * W) as i32, (p.1 * W) as i32) }
+    fn latlon(p: Pt) -> (f64, f64) { unproject(p.0 as f64 / W, p.1 as f64 / W) }
+    fn load(path: &str) -> Result<(), String> {
+        let s = data::section(path, 0).map_err(|e| e.to_string())?.ok_or("harita dosyası eksik veya eski")?;
+        let e = Arc::new((Search::new(s), Router::open(path).map_err(|e| e.to_string())?));
+        *ENGINE.lock().unwrap_or_else(|e| e.into_inner()) = Some(e);
+        Ok(())
+    }
+    fn clean(s: &str) -> String { s.replace(['\t', '\n'], " ") }
+    fn summary(r: &Route) -> String {
+        // En uzun surulen yol, rotayi tarif eder.
+        let mut len: std::collections::HashMap<&str, f64> = Default::default();
+        for (i, s) in r.spans.iter().enumerate() { if !s.name.is_empty() { *len.entry(&s.name).or_default() += r.spans.get(i + 1).map_or(r.meters, |n| n.at) - s.at; } }
+        let via = len.into_iter().max_by(|a, b| a.1.total_cmp(&b.1)).map_or("", |v| v.0);
+        format!("{:.0}\t{:.0}\t{}\t{}\t{}\t{}", r.meters, r.seconds, r.toll as u8, r.ferry as u8, r.cams.len(), clean(via))
+    }
 
     fn with<R>(f: impl FnOnce(&mut Map) -> R) -> R {
         let mut g = MAP.lock().unwrap_or_else(|e| e.into_inner());
@@ -41,7 +67,7 @@ mod jni {
         #[no_mangle] pub unsafe extern "system" fn $name($env: Env, _: Obj $(, $a: $t)*) $(-> $r)? { let _ = $env; $b }
     )* } }
     export! {
-        Java_com_carharita_app_Native_open(env, path: Obj) -> Obj { let p = input(env, path); let r = with(|m| m.open(&p)); out(env, r.err().as_deref().unwrap_or("")) }
+        Java_com_carharita_app_Native_open(env, path: Obj) -> Obj { let p = input(env, path); let r = load(&p).and_then(|_| with(|m| m.open(&p))); out(env, r.err().as_deref().unwrap_or("")) }
         Java_com_carharita_app_Native_init(env, density: f32) { with(|m| m.init(density as f64)) }
         Java_com_carharita_app_Native_resize(env, w: i32, h: i32) { with(|m| m.resize(w, h)) }
         Java_com_carharita_app_Native_draw(env) -> u8 { with(|m| m.ready && m.draw()) as u8 }
@@ -63,6 +89,35 @@ mod jni {
         }
         Java_com_carharita_app_Native_progress(env) -> i64 { crate::net::DONE.load(std::sync::atomic::Ordering::Relaxed) as i64 }
         Java_com_carharita_app_Native_cancel(env) { crate::net::CANCEL.store(true, std::sync::atomic::Ordering::Relaxed) }
+        // ad, yer, sinif, enlem, boylam, metre
+        Java_com_carharita_app_Native_find(env, query: Obj) -> Obj {
+            let q = input(env, query);
+            let near = with(|m| m.here());
+            let l = engine().map(|e| e.0.find(&q, near, 25)).unwrap_or_default();
+            out(env, &l.iter().map(|h| { let p = latlon(h.pos); format!("{}\t{}\t{}\t{:.6}\t{:.6}\t{:.0}", clean(&h.name), clean(&h.place), h.class, p.0, p.1, h.meters) }).collect::<Vec<_>>().join("\n"))
+        }
+        Java_com_carharita_app_Native_route(env, lat: f64, lon: f64, free: u8) -> Obj {
+            let Some((from, heading)) = with(|m| m.origin()) else { return out(env, "!Konum bekleniyor") };
+            let l = engine().map(|e| e.1.find(from, point(lat, lon), heading, free != 0, 3)).unwrap_or_default();
+            if l.is_empty() { return out(env, "!Uygun rota bulunamadı"); }
+            let s = l.iter().map(summary).collect::<Vec<_>>().join("\n");
+            with(|m| m.set_routes(l));
+            out(env, &s)
+        }
+        // Surus sirasinda yeniden hesaplama
+        Java_com_carharita_app_Native_reroute(env, lat: f64, lon: f64, free: u8) -> u8 {
+            let Some((from, heading)) = with(|m| m.origin()) else { return 0 };
+            let Some(r) = engine().and_then(|e| e.1.find(from, point(lat, lon), heading, free != 0, 1).into_iter().next()) else { return 0 };
+            with(|m| if m.nav.as_ref().is_some_and(|n| !n.arrived) { m.set_routes(vec![r.clone()]); m.nav = Some(Nav::new(r, true)); 1 } else { 0 })
+        }
+        Java_com_carharita_app_Native_selectRoute(env, i: i32) { with(|m| m.select(i as usize)) }
+        Java_com_carharita_app_Native_startNav(env) -> u8 { with(|m| m.start_nav()) as u8 }
+        Java_com_carharita_app_Native_clearRoute(env) { with(|m| m.clear_route()) }
+        Java_com_carharita_app_Native_pin(env, lat: f64, lon: f64, look: u8) { with(|m| m.set_pin(lat, lon, look != 0)) }
+        // Uzun basilan nokta: enlem;boylam
+        Java_com_carharita_app_Native_pick(env, x: f32, y: f32) -> Obj { let p = with(|m| { let w = m.cam.to_world(x as f64, y as f64); unproject(w.0, w.1) }); out(env, &format!("{:.6};{:.6}", p.0, p.1)) }
+        // adim, metre, yol, sonraki adim, kalan metre, kalan sn, hiz siniri, vardi, yeniden hesapla, sesler
+        Java_com_carharita_app_Native_navState(env) -> Obj { let s = with(|m| m.nav_state()); out(env, &s) }
         Java_com_carharita_app_Native_gpu(env) -> Obj {
             let t = |n| { let p = gl::glGetString(n); if p.is_null() { "?".into() } else { CStr::from_ptr(p.cast()).to_string_lossy() } };
             out(env, &format!("{} / {}", t(gl::RENDERER), t(gl::VERSION)))
