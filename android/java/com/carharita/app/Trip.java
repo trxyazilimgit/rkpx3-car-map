@@ -33,7 +33,9 @@ import java.util.concurrent.Executors;
 /** Arama, rota secimi ve surus ekranlari. */
 @SuppressWarnings("deprecation")
 final class Trip {
-    interface Host { void shown(State s); }
+    interface Host { void shown(State s); boolean hasCar(); void toCar(Place p); }
+    /** Dikey suruste alttaki varis cubugunun kapladigi yer */
+    static final int LIFT = 86;
     enum State { IDLE, SEARCH, ROUTE, NAV }
 
     static final class Place {
@@ -45,7 +47,8 @@ final class Trip {
     }
 
     private static final String[][] CATEGORIES = { {"Benzinlik", "\ue546"}, {"Eczane", "\ue550"}, {"Otopark", "\ue54f"}, {"Restoran", "\ue56c"}, {"Hastane", "\ue548"}, {"Market", "\ue8cc"} };
-    private static final int CATEGORY = -1, HISTORY = -2, FAVORITE = -3, POINT = -4;
+    private static final int CATEGORY = -1, HISTORY = -2, FAVORITE = -3;
+    static final int POINT = -4;
 
     private final Activity a; private final Ui ui; private final MapView map; private final SharedPreferences prefs; private final Host host;
     private final Handler handler = new Handler();
@@ -54,7 +57,8 @@ final class Trip {
     State state = State.IDLE;
 
     private final LinearLayout pill, search, route, routeList, banner, bottom, input;
-    private final TextView pillIcon, pillText, back, clear, empty, title, subtitle, star, close, avoid, go, turnIcon, turnDistance, turnRoad, thenIcon, eta, etaDetail, mute, end, limit;
+    private final TextView pillIcon, pillText, back, clear, empty, title, subtitle, star, car, close, avoid, go, turnIcon, turnDistance, turnRoad, thenIcon, eta, etaDetail, mute, end, limit;
+    private final MaxScroll listBox;
     private final EditText field;
     private final ListView list;
     private final View thenBox;
@@ -139,11 +143,14 @@ final class Trip {
         star = ui.icon(a, "\ue83a", "Favorilere ekle"); close = ui.icon(a, "\ue5cd", "Kapat");
         star.setOnClickListener(v -> { if (goal == null) return; if (has("favori", goal)) forget("favori", goal); else remember("favori", goal, 30); paintStar(); });
         close.setOnClickListener(v -> home());
+        car = ui.icon(a, "\ue531", "Araca gönder"); car.setOnClickListener(v -> { if (goal != null) host.toCar(goal); });
         head.addView(names, new LinearLayout.LayoutParams(0, wrap, 1));
+        head.addView(car, new LinearLayout.LayoutParams(ui.dp(50), ui.dp(50)));
         head.addView(star, new LinearLayout.LayoutParams(ui.dp(50), ui.dp(50))); head.addView(close, new LinearLayout.LayoutParams(ui.dp(50), ui.dp(50)));
         route.addView(head);
         routeList = column();
-        route.addView(routeList, below(match, wrap, 8));
+        listBox = new MaxScroll(a); listBox.addView(routeList);
+        route.addView(listBox, below(match, wrap, 8));
         avoid = left(ui.label(a, 16, ui.medium)); avoid.setPadding(ui.dp(4), ui.dp(12), ui.dp(4), ui.dp(12)); avoid.setClickable(true);
         avoid.setOnClickListener(v -> { free = !free; prefs.edit().putBoolean("kacin", free).apply(); ask(); });
         route.addView(avoid);
@@ -175,8 +182,9 @@ final class Trip {
         bottom.setPadding(ui.dp(22), ui.dp(6), ui.dp(8), ui.dp(9));
         LinearLayout when = column();
         eta = left(ui.label(a, 25, ui.bold)); etaDetail = left(ui.label(a, 15, ui.medium));
+        for (TextView x : new TextView[] { eta, etaDetail }) { x.setSingleLine(true); x.setEllipsize(TextUtils.TruncateAt.END); }
         when.addView(eta); when.addView(etaDetail, below(wrap, wrap, 3));
-        mute = ui.icon(a, "", "Ses"); mute.setOnClickListener(v -> { voice.muted = !voice.muted; prefs.edit().putBoolean("sessiz", voice.muted).apply(); if (voice.muted) voice.stop(); else voice.say("x_ses_acik"); paint(); });
+        mute = ui.icon(a, "", "Ses"); mute.setOnClickListener(v -> mute(!voice.muted));
         end = ui.icon(a, "\ue5cd", "Navigasyonu bitir"); end.setTextColor(Ui.RED); end.setOnClickListener(v -> home());
         bottom.addView(when, new LinearLayout.LayoutParams(0, wrap, 1));
         bottom.addView(mute, new LinearLayout.LayoutParams(ui.dp(60), ui.dp(60))); bottom.addView(end, new LinearLayout.LayoutParams(ui.dp(60), ui.dp(60)));
@@ -194,6 +202,12 @@ final class Trip {
     }
 
     // ---- yerlesim ----
+    /** Kisa ekranda rota secenekleri kayar, "Basla" hep gorunur. */
+    private static final class MaxScroll extends android.widget.ScrollView {
+        int max = Integer.MAX_VALUE >> 2;
+        MaxScroll(Context c) { super(c); }
+        @Override protected void onMeasure(int w, int h) { super.onMeasure(w, MeasureSpec.makeMeasureSpec(max, MeasureSpec.AT_MOST)); }
+    }
     private LinearLayout row() { LinearLayout l = new LinearLayout(a); l.setGravity(Gravity.CENTER_VERTICAL); return l; }
     private LinearLayout column() { LinearLayout l = new LinearLayout(a); l.setOrientation(LinearLayout.VERTICAL); return l; }
     private TextView left(TextView t) { t.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL); return t; }
@@ -208,14 +222,15 @@ final class Trip {
     void layout() {
         android.util.DisplayMetrics m = a.getResources().getDisplayMetrics();
         boolean wide = m.widthPixels > m.heightPixels;
-        int w = (int) (m.widthPixels / m.density), match = -1, wrap = -2;
+        int w = (int) (m.widthPixels / m.density), h = (int) (m.heightPixels / m.density), match = -1, wrap = -2;
+        listBox.max = ui.dp(Math.max(76, (wide ? h : h * 6 / 10) - 250));
         int panel = wide ? Math.min(430, w - 190) : match;
         place(pill, wide ? Math.min(330, w - 190) : match, 64, Gravity.TOP | Gravity.LEFT, 12, 12, wide ? 0 : 88, 0);
         place(search, panel, match, Gravity.TOP | Gravity.LEFT, 8, 8, 8, 8);
         place(route, wide ? Math.min(380, w - 190) : match, wrap, wide ? Gravity.TOP | Gravity.LEFT : Gravity.BOTTOM, 10, 12, 10, 12);
         place(banner, wide ? Math.min(400, w - 190) : match, wrap, Gravity.TOP | Gravity.LEFT, 10, 12, wide ? 0 : 88, 0);
-        place(bottom, wide ? Math.min(360, w - 320) : match, wrap, Gravity.BOTTOM | (wide ? Gravity.CENTER_HORIZONTAL : 0), wide ? 0 : 118, 0, wide ? 0 : 92, 14);
-        place(limit, 64, 64, Gravity.BOTTOM | Gravity.LEFT, 32, 0, 0, 112);
+        place(bottom, wide ? Math.min(360, w - 250) : match, wrap, Gravity.BOTTOM | (wide ? Gravity.CENTER_HORIZONTAL : 0), wide ? 25 : 10, 0, wide ? 0 : 10, wide ? 14 : 10);
+        place(limit, 64, 64, Gravity.BOTTOM | Gravity.LEFT, 32, 0, 0, wide ? 112 : 112 + LIFT);
     }
     void paint() {
         for (View v : new View[] { search, route }) v.setBackgroundDrawable(ui.round(ui.card() | 0xFF000000, 28));
@@ -339,9 +354,23 @@ final class Trip {
     private void remember(String key, Place p, int max) { forget(key, p); List<Place> l = saved(key); l.add(0, p); store(key, l.size() > max ? l.subList(0, max) : l); }
     private void paintStar() { boolean on = goal != null && has("favori", goal); star.setText(on ? "\ue838" : "\ue83a"); star.setTextColor(on ? Ui.AMBER : ui.muted()); }
 
+    // ---- uzaktan yonetim ----
+    boolean isReady() { return ready; }
+    void mute(boolean on) { voice.muted = on; prefs.edit().putBoolean("sessiz", on).apply(); if (on) voice.stop(); else voice.say("x_ses_acik"); paint(); }
+    boolean begin() { if (state != State.ROUTE || picked < 0) return false; start(); return true; }
+    String describe() {
+        if (state == State.NAV) return arrived ? "Ulaşıldı" : (goal == null ? "" : goal.name + "\n") + eta.getText() + "  ·  " + etaDetail.getText();
+        if (state == State.ROUTE && goal != null) { String[] o = picked >= 0 ? options[picked].split("\t", -1) : null; return goal.name + "\n" + (o == null ? options.length > 0 ? options[0] : "" : duration(Float.parseFloat(o[1])) + "  ·  " + distance(Float.parseFloat(o[0]))); }
+        return ready ? "Bağlı, hedef yok" : "Bağlı, harita yüklenmemiş";
+    }
+    /** Noktasi olmayan paylasim: adini ara. */
+    void lookup(String text) { if (!ready || state == State.NAV) return; openSearch(); field.setText(text); field.setSelection(field.length()); keyboard(false); }
+
     // ---- rota ----
-    private void go(final Place p) {
+    void go(final Place p) {
+        if (!ready) return;
         goal = p;
+        car.setTextColor(Ui.BLUE); car.setVisibility(host.hasCar() ? View.VISIBLE : View.GONE);
         title.setText(p.name); subtitle.setText(p.place); subtitle.setVisibility(p.place.isEmpty() ? View.GONE : View.VISIBLE);
         map.run(() -> { Native.clearRoute(); Native.pin(p.lat, p.lon, true); });
         show(State.ROUTE);
@@ -355,7 +384,7 @@ final class Trip {
             final String r = Native.route(g.lat, g.lon, f);
             handler.post(() -> {
                 if (id != request) { map.run(Native::clearRoute); return; }
-                if (r.startsWith("!")) { options = new String[] { r.substring(1) }; picked = -1; }
+                if (r.startsWith("!")) { options = new String[] { r.substring(1) }; picked = -1; if (r.startsWith("!Uygun")) voice.say("x_rota_yok"); }
                 else { options = r.split("\n"); picked = 0; }
                 paintOptions();
                 map.requestRender();

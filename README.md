@@ -7,6 +7,7 @@ Rockchip PX3 (RK3188, Android 4.4.4) araç multimedyaları için Türkiye odakl�
 - İnternetsiz arama (adres, sokak, yer; Türkçe karakter yazmak gerekmez)
 - İnternetsiz rota: seçenekler, ücretli yollardan kaçınma, sapınca yeniden hesaplama
 - Türkçe sesli yönlendirme, hız sınırı ve sabit radar uyarısı
+- Telefondan araca konum gönderme ve kumanda: aynı ağda (ya da hotspot'ta) iki cihaz birbirini bulur, kodla eşleşir, şifreli konuşur
 - Harita ve uygulama güncellemeleri [Releases](https://github.com/trxyazilimgit/rkpx3-car-map/releases) üzerinden
 
 Hız sınırı, radar ve ücretli yol bilgisi OpenStreetMap'ten gelir; eksik olabilir. Trafik levhaları esastır.

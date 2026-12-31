@@ -33,12 +33,12 @@ final class Voice {
             p.setAudioStreamType(AudioManager.STREAM_MUSIC);
             p.setDataSource(f.getFileDescriptor(), f.getStartOffset(), f.getLength());
             f.close();
-            p.setOnCompletionListener(x -> { x.release(); player = null; next(); });
-            p.setOnErrorListener((x, a, b) -> { x.release(); player = null; next(); return true; });
+            p.setOnCompletionListener(x -> { android.util.Log.d("carHarita", "ses bitti: " + s + " " + x.getDuration() + " ms"); x.release(); player = null; next(); });
+            p.setOnErrorListener((x, a, b) -> { android.util.Log.w("carHarita", "ses hatasi " + a + "/" + b); x.release(); player = null; next(); return true; });
             p.prepare();
             p.start();
             player = p;
-        } catch (Exception e) { p.release(); player = null; next(); }
+        } catch (Exception e) { android.util.Log.w("carHarita", "ses calinamadi: " + s, e); p.release(); player = null; next(); }
     }
     void stop() { queue.clear(); if (player != null) { player.release(); player = null; audio.abandonAudioFocus(null); } }
 }

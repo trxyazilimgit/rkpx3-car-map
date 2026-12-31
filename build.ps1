@@ -44,8 +44,12 @@ javac --release 8 '-Xlint:-options' -encoding UTF-8 -cp $jar -d "$out\classes" $
 $cls = (Get-ChildItem -Recurse "$out\classes" -Filter *.class).FullName
 & "$bt\d8.bat" --release --min-api 19 --lib $jar --output "$out\dex" $cls; Assert-Ok 'd8'
 & "$bt\aapt2.exe" compile --dir "$root\android\res" -o "$out\res.zip"; Assert-Ok 'aapt2 compile'
-& "$bt\aapt2.exe" link -o "$out\raw.apk" "$out\res.zip" -I $jar -A "$root\android\assets" --manifest "$root\android\AndroidManifest.xml"; Assert-Ok 'aapt2'
+& "$bt\aapt2.exe" link -o "$out\raw.apk" "$out\res.zip" -I $jar --manifest "$root\android\AndroidManifest.xml"; Assert-Ok 'aapt2'
 jar -uf "$out\raw.apk" -C "$out\dex" classes.dex -C $out lib; Assert-Ok 'jar'
+# aapt2 -A, Windows'ta alt klasorleri ters bolu ile yazar ve Android bulamaz. Sesler sikistirilmadan (0) eklenmeli.
+jar -u0f "$out\raw.apk" -C "$root\android" assets; Assert-Ok 'jar assets'
+$bytes = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes("$out\raw.apk"))
+if (-not $bytes.Contains('assets/ses/x_basla.mp3')) { throw 'ses dosyalari pakette yok' }
 & "$bt\zipalign.exe" -f 4 "$out\raw.apk" "$out\aligned.apk"; Assert-Ok 'zipalign'
 
 # Guncellemelerin ustune kurulabilmesi icin anahtar hep ayni kalmali.
