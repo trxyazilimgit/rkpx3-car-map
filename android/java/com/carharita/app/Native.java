@@ -1,0 +1,24 @@
+package com.carharita.app;
+
+/** Rust cekirdegi. state() ve open() disindakiler GL is parcaciginda cagrilir. */
+final class Native {
+    static { System.loadLibrary("carharita"); }
+    /** Basariliysa bos, degilse hata metni. */
+    static native String open(String path);
+    static native void init(float density);
+    static native void resize(int w, int h);
+    static native boolean draw();
+    static native void pan(float dx, float dy);
+    static native void fling(float vx, float vy);
+    static native void pinch(float factor, float x, float y);
+    static native void rotate(float deg);
+    static native void zoomStep(float by, float x, float y);
+    static native void follow(int mode);
+    static native void northUp();
+    static native void night(boolean on);
+    static native void location(double lat, double lon, float bearing, float speed, float acc);
+    /** takip;yon;yakinlik;konumVar */
+    static native String state();
+    static native String gpu();
+    private Native() {}
+}

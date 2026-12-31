@@ -1,0 +1,12 @@
+# Imza anahtari ASLA yuklenmez: ele geciren sahte guncelleme imzalayabilir
+*.keystore
+*.jks
+*.idsig
+*.apk
+*.chm
+*.pbf
+target/
+/build/
+# Kisisel fotograflar
+*.jpeg
+*.jpg

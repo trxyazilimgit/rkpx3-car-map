@@ -1,0 +1,288 @@
+package com.carharita.app;
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.AlertDialog;
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.location.GpsSatellite;
+import android.location.GpsStatus;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.SystemClock;
+import android.util.DisplayMetrics;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+import java.io.File;
+
+@SuppressWarnings("deprecation")
+public class MainActivity extends Activity implements LocationListener, GpsStatus.Listener {
+    private static boolean mapOpen; // Rust tarafi etkinlikten uzun yasar
+    private final Handler handler = new Handler();
+    private Ui ui;
+    private MapView map;
+    private LocationManager lm;
+    private SharedPreferences prefs;
+    private Object gnss;
+    private int satUsed, satSeen, follow;
+    private long lastFix;
+    private boolean permissionAsked;
+    private String mapPath = "";
+
+    private Ui.Compass compass;
+    private LinearLayout speedCard, zoomCard, missing;
+    private View zoomLine;
+    private TextView speed, unit, chip, nightButton, plus, minus, locate, credit, missingTitle, missingText;
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        prefs = getSharedPreferences("ayar", MODE_PRIVATE);
+        lm = (LocationManager) getSystemService(Context.LOCATION_SERVICE);
+        ui = new Ui(this);
+        ui.night = prefs.getBoolean("gece", false);
+        map = new MapView(this);
+        build();
+        paint();
+        setFollow(prefs.getInt("takip", 1));
+        if (Build.VERSION.SDK_INT >= 23 && !allowed() && !permissionAsked) {
+            permissionAsked = true;
+            requestPermissions(new String[] { Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION }, 1);
+        }
+    }
+
+    // ---- arayuz ----
+    private FrameLayout.LayoutParams at(int w, int h, int gravity, int l, int t, int r, int bt) {
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(w, h, gravity);
+        p.setMargins(ui.dp(l), ui.dp(t), ui.dp(r), ui.dp(bt));
+        return p;
+    }
+
+    private void build() {
+        final int wrap = ViewGroup.LayoutParams.WRAP_CONTENT, big = ui.dp(64);
+        FrameLayout root = new FrameLayout(this);
+        root.addView(map);
+
+        // Sag ust: pusula + gece modu
+        compass = new Ui.Compass(this);
+        compass.setOnClickListener(v -> { map.run(Native::northUp); syncLater(); });
+        nightButton = ui.icon(this, Ui.MOON, "Gece modu");
+        nightButton.setOnClickListener(v -> { ui.night = !ui.night; prefs.edit().putBoolean("gece", ui.night).apply(); paint(); });
+        root.addView(compass, at(big, big, Gravity.TOP | Gravity.RIGHT, 0, 12, 12, 0));
+        root.addView(nightButton, at(big, big, Gravity.TOP | Gravity.RIGHT, 0, 82, 12, 0));
+
+        // Sag alt: yakinlastir / uzaklastir / konum
+        zoomCard = new LinearLayout(this);
+        zoomCard.setOrientation(LinearLayout.VERTICAL);
+        plus = ui.icon(this, Ui.ADD, "Yakınlaştır");
+        minus = ui.icon(this, Ui.REMOVE, "Uzaklaştır");
+        zoomLine = new View(this);
+        plus.setOnClickListener(v -> zoom(1));
+        minus.setOnClickListener(v -> zoom(-1));
+        zoomCard.addView(plus, new LinearLayout.LayoutParams(big, ui.dp(58)));
+        LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(ui.dp(32), Math.max(1, ui.dp(1)));
+        line.gravity = Gravity.CENTER_HORIZONTAL;
+        zoomCard.addView(zoomLine, line);
+        zoomCard.addView(minus, new LinearLayout.LayoutParams(big, ui.dp(58)));
+        root.addView(zoomCard, at(wrap, wrap, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 12, 92));
+        locate = ui.icon(this, Ui.LOCATE, "Konumum");
+        locate.setTextSize(31);
+        locate.setOnClickListener(v -> setFollow(follow == 1 ? 2 : 1));
+        root.addView(locate, at(ui.dp(72), ui.dp(72), Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 8, 12));
+
+        // Sol alt: hiz
+        speedCard = new LinearLayout(this);
+        speedCard.setOrientation(LinearLayout.VERTICAL);
+        speedCard.setGravity(Gravity.CENTER);
+        speed = ui.label(this, 40, ui.bold);
+        speed.setText("–");
+        unit = ui.label(this, 13, ui.medium);
+        unit.setText("km/s");
+        speedCard.addView(speed);
+        speedCard.addView(unit);
+        speedCard.setOnLongClickListener(v -> { report(); return true; });
+        root.addView(speedCard, at(ui.dp(104), ui.dp(96), Gravity.BOTTOM | Gravity.LEFT, 12, 0, 0, 26));
+
+        // Ust orta: GPS durumu (konum gelince kaybolur)
+        chip = ui.label(this, 16, ui.medium);
+        chip.setPadding(ui.dp(22), ui.dp(12), ui.dp(22), ui.dp(14));
+        root.addView(chip, at(wrap, wrap, Gravity.TOP | Gravity.CENTER_HORIZONTAL, 84, 14, 84, 0));
+
+        credit = ui.label(this, 10, ui.medium);
+        credit.setText("© OpenStreetMap katkıcıları");
+        root.addView(credit, at(wrap, wrap, Gravity.BOTTOM | Gravity.LEFT, 16, 0, 0, 7));
+
+        // Harita dosyasi yoksa
+        missing = new LinearLayout(this);
+        missing.setOrientation(LinearLayout.VERTICAL);
+        missing.setGravity(Gravity.CENTER);
+        missing.setPadding(ui.dp(32), ui.dp(26), ui.dp(32), ui.dp(28));
+        TextView i = ui.icon(this, Ui.MAP, "");
+        i.setClickable(false);
+        i.setTextSize(48);
+        i.setTextColor(Ui.BLUE);
+        missingTitle = ui.label(this, 22, ui.bold);
+        missingText = ui.label(this, 16, ui.medium);
+        missingText.setLineSpacing(0, 1.25f);
+        TextView again = ui.label(this, 17, ui.medium);
+        again.setText("Tekrar dene");
+        again.setTextColor(0xFFFFFFFF);
+        again.setBackgroundDrawable(ui.button(Ui.BLUE, 0xFF1558B0, 26));
+        again.setOnClickListener(v -> openMap());
+        missing.addView(i);
+        for (TextView t : new TextView[] { missingTitle, missingText }) { LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(wrap, wrap); p.topMargin = ui.dp(10); missing.addView(t, p); }
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(ui.dp(190), ui.dp(58));
+        p.topMargin = ui.dp(18);
+        missing.addView(again, p);
+        missing.setVisibility(View.GONE);
+        root.addView(missing, at(wrap, wrap, Gravity.CENTER, 24, 24, 24, 24));
+        setContentView(root);
+    }
+
+    private void paint() {
+        final boolean night = ui.night;
+        for (View v : new View[] { compass, nightButton }) v.setBackgroundDrawable(ui.button(ui.card(), ui.pressed(), 32));
+        zoomCard.setBackgroundDrawable(ui.round(ui.card(), 32));
+        zoomLine.setBackgroundColor(night ? 0x33FFFFFF : 0x1F000000);
+        speedCard.setBackgroundDrawable(ui.round(ui.card(), 24));
+        chip.setBackgroundDrawable(ui.round(ui.card(), 26));
+        missing.setBackgroundDrawable(ui.round(ui.card(), 28));
+        for (TextView t : new TextView[] { nightButton, plus, minus, speed, chip, missingTitle }) t.setTextColor(ui.text());
+        for (TextView t : new TextView[] { unit, credit, missingText }) t.setTextColor(ui.muted());
+        nightButton.setText(night ? Ui.SUN : Ui.MOON);
+        nightButton.setContentDescription(night ? "Gündüz modu" : "Gece modu");
+        paintLocate();
+        map.run(() -> Native.night(night));
+    }
+
+    private void paintLocate() {
+        boolean on = follow != 0;
+        locate.setBackgroundDrawable(on ? ui.button(Ui.BLUE, 0xFF1558B0, 36) : ui.button(ui.card(), ui.pressed(), 36));
+        locate.setTextColor(on ? 0xFFFFFFFF : Ui.BLUE);
+        locate.setText(follow == 2 ? Ui.DRIVE : Ui.LOCATE);
+    }
+
+    private void setFollow(final int mode) {
+        follow = mode;
+        prefs.edit().putInt("takip", mode).apply();
+        map.run(() -> Native.follow(mode));
+        paintLocate();
+    }
+    private void zoom(final int by) { map.run(() -> Native.zoomStep(by, map.getWidth() / 2f, map.getHeight() / 2f)); }
+    private void syncLater() { handler.postDelayed(this::sync, 60); }
+
+    /** Harita durumunu (elle kaydirma, donme) butonlara yansitir. */
+    private void sync() {
+        String[] s = Native.state().split(";");
+        compass.set(Float.parseFloat(s[1]), ui.night ? 0xFF5D6B80 : 0xFFB8C0CC);
+        int f = Integer.parseInt(s[0]);
+        if (f != follow) { follow = f; paintLocate(); }
+    }
+    private final Runnable tick = new Runnable() {
+        @Override public void run() {
+            sync();
+            status();
+            handler.postDelayed(this, 120);
+        }
+    };
+
+    private void status() {
+        boolean fresh = lastFix != 0 && SystemClock.elapsedRealtime() - lastFix < 6000;
+        String t = null;
+        if (!fresh) {
+            speed.setText("–");
+            boolean on = false;
+            try { on = lm.isProviderEnabled(LocationManager.GPS_PROVIDER); } catch (Exception ignored) { }
+            t = !allowed() ? "Konum izni verilmedi" : !on ? "GPS kapalı" : satSeen > 0 ? "GPS aranıyor · " + satUsed + "/" + satSeen + " uydu" : "GPS aranıyor…";
+        }
+        if (t != null && !t.contentEquals(chip.getText())) chip.setText(t);
+        chip.setVisibility(t == null ? View.GONE : View.VISIBLE);
+    }
+
+    private void openMap() {
+        if (mapOpen) return;
+        String error = null;
+        for (File f : MapFile.candidates(this)) {
+            String e = Native.open(f.getPath());
+            if (e.isEmpty()) { mapOpen = true; mapPath = f.getPath(); error = null; break; }
+            error = f.getPath() + "\n" + e;
+        }
+        missing.setVisibility(mapOpen ? View.GONE : View.VISIBLE);
+        missingTitle.setText(error == null ? "Harita dosyası bulunamadı" : "Harita dosyası açılamadı");
+        missingText.setText(error != null ? error : MapFile.NAME + " dosyasını USB bellekteki\ncarHarita klasörüne koyup takın.");
+        map.requestRender();
+    }
+
+    /** Hiz kartina uzun basinca: cihaz bilgisi (arabadaki deneme icin). */
+    private void report() {
+        DisplayMetrics m = new DisplayMetrics();
+        getWindowManager().getDefaultDisplay().getRealMetrics(m);
+        ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+        ((ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(mi);
+        String version = "?";
+        try { version = getPackageManager().getPackageInfo(getPackageName(), 0).versionName; } catch (Exception ignored) { }
+        new AlertDialog.Builder(this).setTitle("Cihaz bilgisi").setPositiveButton("Kapat", null).setMessage(
+            "carHarita " + version + "\nAPI " + Build.VERSION.SDK_INT + " (yazan: " + Build.VERSION.RELEASE + ") " + Build.DISPLAY
+            + "\nCihaz: " + Build.MODEL + " / " + Build.HARDWARE + " / " + Build.CPU_ABI
+            + "\nEkran: " + m.widthPixels + "x" + m.heightPixels + " @" + m.densityDpi
+            + "\nGPU: " + map.gpu + "\nFPS (son hareket): " + Math.round(map.fps)
+            + "\nRAM: " + (mi.availMem >> 20) + " / " + (mi.totalMem >> 20) + " MB boş, uygulama " + (android.os.Debug.getPss() >> 10) + " MB"
+            + "\nGPS uydu: " + satUsed + "/" + satSeen + "\nHarita: " + mapPath).show();
+    }
+
+    // ---- konum ----
+    private boolean allowed() { return Build.VERSION.SDK_INT < 23 || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED; }
+
+    @Override protected void onResume() {
+        super.onResume();
+        map.onResume();
+        openMap();
+        if (allowed()) try {
+            lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500, 0, this);
+            if (Build.VERSION.SDK_INT >= 24) gnss = Gnss.start(lm, this); else lm.addGpsStatusListener(this);
+        } catch (Exception e) { chip.setText("GPS açılamadı"); }
+        handler.post(tick);
+    }
+    @Override protected void onPause() {
+        handler.removeCallbacksAndMessages(null);
+        try {
+            lm.removeUpdates(this);
+            if (Build.VERSION.SDK_INT >= 24) Gnss.stop(lm, gnss); else lm.removeGpsStatusListener(this);
+        } catch (Exception ignored) { }
+        gnss = null;
+        map.onPause();
+        super.onPause();
+    }
+    @Override public void onWindowFocusChanged(boolean focus) {
+        super.onWindowFocusChanged(focus);
+        if (focus) map.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+    }
+
+    @Override public void onLocationChanged(final Location l) {
+        lastFix = SystemClock.elapsedRealtime();
+        speed.setText(String.valueOf(Math.round(l.getSpeed() * 3.6f)));
+        map.run(() -> Native.location(l.getLatitude(), l.getLongitude(), l.hasBearing() ? l.getBearing() : -1, l.getSpeed(), l.getAccuracy()));
+    }
+    void onSatellites(int used, int seen) { satUsed = used; satSeen = seen; }
+    @Override public void onGpsStatusChanged(int event) {
+        if (event != GpsStatus.GPS_EVENT_SATELLITE_STATUS) return;
+        int seen = 0, used = 0;
+        for (GpsSatellite s : lm.getGpsStatus(null).getSatellites()) { seen++; if (s.usedInFix()) used++; }
+        onSatellites(used, seen);
+    }
+    @Override public void onStatusChanged(String p, int s, Bundle b) { }
+    @Override public void onProviderEnabled(String p) { }
+    @Override public void onProviderDisabled(String p) { }
+}

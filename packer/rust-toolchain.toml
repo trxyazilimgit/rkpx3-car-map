@@ -1,0 +1,3 @@
+# Yalnizca bilgisayarda calisir; cihazin eski Rust surumune bagli degil.
+[toolchain]
+channel = "stable"

@@ -1,0 +1,13 @@
+[package]
+name = "packer"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+osmpbf = "0.3.8"
+rayon = "1"
+earcutr = "0.5"
+flate2 = "1"
+
+[profile.release]
+debug = 1

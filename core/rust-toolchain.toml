@@ -1,0 +1,5 @@
+# Cihaz Android 4.4.4 (API 19): bu surumu yukseltmeden once API 19 destegini kontrol et.
+[toolchain]
+channel = "1.81.0"
+targets = ["armv7-linux-androideabi", "aarch64-linux-android", "x86_64-linux-android"]
+profile = "minimal"
