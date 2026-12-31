@@ -63,8 +63,22 @@ mod jni {
         free(env, s, p);
         r
     }
+    #[cfg(not(target_arch = "x86"))]
+    #[inline(always)]
+    fn aligned<R>(f: impl FnOnce() -> R) -> R { f() }
+    /// Yalniz x86 emulatoru: Android 4.4 yigini 16 bayta hizalamadan cagirir, SSE komutlari coker.
+    #[cfg(target_arch = "x86")]
+    #[inline(always)]
+    fn aligned<R>(f: impl FnOnce() -> R) -> R {
+        unsafe extern "C" fn run<F: FnOnce() -> R, R>(d: *mut (Option<F>, Option<R>)) { let d = &mut *d; d.1 = d.0.take().map(|f| f()); }
+        fn of<F: FnOnce() -> R, R>(_: &(Option<F>, Option<R>)) -> unsafe extern "C" fn(*mut (Option<F>, Option<R>)) { run::<F, R> }
+        let mut d = (Some(f), None);
+        let g = of(&d);
+        unsafe { std::arch::asm!("mov edi, esp", "and esp, -16", "sub esp, 16", "mov [esp], ecx", "call eax", "mov esp, edi", in("eax") g, in("ecx") &mut d, out("edi") _, clobber_abi("C")); }
+        d.1.unwrap()
+    }
     macro_rules! export { ($($name:ident($env:ident $(, $a:ident: $t:ty)*) $(-> $r:ty)? $b:block)*) => { $(
-        #[no_mangle] pub unsafe extern "system" fn $name($env: Env, _: Obj $(, $a: $t)*) $(-> $r)? { let _ = $env; $b }
+        #[no_mangle] pub unsafe extern "system" fn $name($env: Env, _: Obj $(, $a: $t)*) $(-> $r)? { let _ = $env; aligned(move || $b) }
     )* } }
     export! {
         Java_com_carharita_app_Native_open(env, path: Obj) -> Obj { let p = input(env, path); let r = load(&p).and_then(|_| with(|m| m.open(&p))); out(env, r.err().as_deref().unwrap_or("")) }

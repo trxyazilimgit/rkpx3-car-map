@@ -23,7 +23,7 @@ import org.json.JSONObject;
 /** Telefondan arac yonetimi: cihaz listesi, kumanda ve gelen konumlar. */
 @SuppressWarnings("deprecation")
 final class Remote implements Link.Host {
-    interface Host { void notice(String text, String button, Runnable action); void hideNotice(); boolean offering(); void front(); void pad(boolean top, int by); }
+    interface Host { void notice(String text, String button, Runnable action); void hideNotice(); boolean offering(); String mapStatus(); boolean mapOld(); void mapAction(); void front(); void pad(boolean top, int by); }
     private static final String DEVICES = "\ue1b1", CAR = "\ue531", PHONE = "\ue32c";
 
     private final Activity a; private final Ui ui; private final Trip trip; private final SharedPreferences prefs; private final Host host;
@@ -129,7 +129,10 @@ final class Remote implements Link.Host {
             LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(-1, -2); q.topMargin = ui.dp(8); card.addView(r, q);
         }
         if (n == 0 && link.target().isEmpty()) text("Cihaz aranıyor…\n\nDiğer cihazda da carHarita açık olsun ve ikisi aynı ağda bulunsun. Telefonun internetini araca paylaşmanız yeterli.", 16, ui.medium, ui.muted(), 12);
-        TextView role = text("Bu cihaz: " + (link.car() ? "Araç ekranı" : "Telefon (yöneten)") + "  ·  Değiştir", 14, ui.medium, ui.muted(), 14);
+        TextView m = text("Harita: " + host.mapStatus() + "  ·  " + (host.mapOld() ? "İndir" : "Denetle"), 14, ui.medium, host.mapOld() ? Ui.BLUE : ui.muted(), 14);
+        m.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        m.setOnClickListener(v -> { boolean old = host.mapOld(); host.mapAction(); if (old) close(); else render(); });
+        TextView role = text("Bu cihaz: " + (link.car() ? "Araç ekranı" : "Telefon (yöneten)") + "  ·  Değiştir", 14, ui.medium, ui.muted(), 2);
         role.setPadding(0, ui.dp(8), 0, ui.dp(8));
         if (link.car()) {
             text("Ekran boşluğu: harita aracın menülerinin altında kalıyorsa artırın", 14, ui.medium, ui.muted(), 10);

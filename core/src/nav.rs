@@ -3,7 +3,9 @@ use crate::route::{Kind, Pt, Route};
 
 pub struct Nav {
     pub route: Route, pub at: f64, pub snapped: Option<(Pt, f64)>, pub arrived: bool,
-    off: u8, spoken: (usize, u8), cam: usize, toll: bool, over: bool, pub voice: Vec<String>,
+    /// Son konumdan bu yana gecen sure (sn); bazi alicilar saniyede 5 konum yollar
+    pub dt: f64,
+    off: f64, spoken: (usize, u8), cam: usize, toll: bool, over: bool, pub voice: Vec<String>,
 }
 
 /// Kaydi olan uzakliklardan en yakini
@@ -14,7 +16,7 @@ fn distance_clip(m: f64) -> String {
 
 impl Nav {
     pub fn new(route: Route, again: bool) -> Nav {
-        let mut n = Nav { route, at: 0.0, snapped: None, arrived: false, off: 0, spoken: (usize::MAX, 0), cam: 0, toll: false, over: false, voice: vec![] };
+        let mut n = Nav { route, at: 0.0, snapped: None, arrived: false, dt: 1.0, off: 0.0, spoken: (usize::MAX, 0), cam: 0, toll: false, over: false, voice: vec![] };
         if !again { n.voice.push("x_basla".into()); }
         n
     }
@@ -32,9 +34,11 @@ impl Nav {
         }
         // Once yakin cevre, bulunamazsa ileride daha genis alan (tunel cikisi gibi).
         let limit = 20.0 + accuracy.min(35.0) * 0.8;
+        // Yonu tutuyorsa cizgiden biraz uzak olmak sapma degildir (ucuz alici, genis yol).
+        let along = |b: f64| speed > 4.0 && heading >= 0.0 && ((heading - b + 540.0).rem_euclid(360.0) - 180.0).abs() < 25.0;
         // Yol kendi ustunden gecebilir (kavsak halkasi): beklenen yerin yakini uyuyorsa ileriye atlanmaz.
         let near = if heading >= 0.0 && speed > 2.0 { self.route.locate_along(p, self.at, 40.0 + speed * 3.0, heading).filter(|h| h.1 < limit * 0.7) } else { None };
-        let hit = near.or_else(|| self.route.locate(p, self.at, 120.0 + speed * 6.0)).filter(|h| h.1 < limit).or_else(|| self.route.locate(p, self.at, 4000.0).filter(|h| h.1 < limit * 0.7));
+        let hit = near.or_else(|| self.route.locate(p, self.at, 120.0 + speed * 6.0)).filter(|h| h.1 < limit * if along(h.3) { 1.5 } else { 1.0 }).or_else(|| self.route.locate(p, self.at, 4000.0).filter(|h| h.1 < limit * 0.7));
         let wrong_way = |b: f64| speed > 4.0 && heading >= 0.0 && ((heading - b + 540.0).rem_euclid(360.0) - 180.0).abs() > 110.0;
         // Baska yola sapildi: hem uzaklasiyor hem yonu tutmuyor. Mesafe sinirini beklemeden anlasilir.
         let leaving = |off: f64, b: f64| off > 10.0 + accuracy.min(20.0) * 0.8 && speed > 3.0 && heading >= 0.0 && ((heading - b + 540.0).rem_euclid(360.0) - 180.0).abs() > 40.0;
@@ -44,11 +48,12 @@ impl Nav {
             h => h,
         };
         match hit {
-            Some((at, off, q, b)) if !wrong_way(b) && !leaving(off, b) => { self.off = 0; self.at = at.max(self.at - 30.0); self.snapped = Some((q, b)); }
+            Some((at, off, q, b)) if !wrong_way(b) && !leaving(off, b) => { self.off = 0.0; self.at = at.max(self.at - 30.0); self.snapped = Some((q, b)); }
             _ => {
                 self.snapped = None;
-                self.off += 1;
-                return if self.off >= 3 { self.off = 0; true } else { false };
+                // Belirsiz konum (kapali alan) sapma sayilmaz, en cok agir agir birikir.
+                self.off += self.dt.clamp(0.0, 1.0) * if accuracy > 60.0 { 0.2 } else { 1.0 };
+                return if self.off > 2.9 { self.off = 0.0; true } else { false };
             }
         }
         self.speak(speed);
@@ -110,6 +115,46 @@ impl Nav {
     pub fn limit(&self) -> u8 { self.route.span(self.at).limit }
 }
 
+/// Alicinin yonune korlemesine guvenilmez: gidilen yolla uyusmuyorsa konumlardan hesaplanan yon kullanilir.
+#[derive(Default)]
+pub struct Course { anchor: Option<Pt>, deg: Option<f64>, bad: u8 }
+impl Course {
+    pub fn fix(&mut self, p: Pt, bearing: f64, speed: f64) -> f64 {
+        let moved = self.anchor.map_or(0.0, |a| crate::data::distance(a, p));
+        if self.anchor.is_none() || moved > 300.0 { self.anchor = Some(p); self.deg = None; }
+        else if moved > 15.0 {
+            let a = self.anchor.replace(p).unwrap();
+            let c = ((p.0 as f64 - a.0 as f64).atan2(a.1 as f64 - p.1 as f64)).to_degrees().rem_euclid(360.0);
+            if speed > 4.0 && bearing >= 0.0 { self.bad = if ((bearing - c + 540.0).rem_euclid(360.0) - 180.0).abs() > 60.0 { (self.bad + 1).min(6) } else { self.bad.saturating_sub(1) }; }
+            self.deg = Some(c);
+        }
+        if bearing < 0.0 || self.bad >= 3 { self.deg.unwrap_or(-1.0) } else { bearing }
+    }
+}
+
+/// Yeniden rota freni: ayni yerde durmadan hesaplayip konusmasin. Yeni rota tutmadikca aralik acilir.
+#[derive(Default)]
+pub struct Guard { last: Option<(Pt, f64)>, tries: usize, good: f64, said: Option<f64> }
+impl Guard {
+    /// now: saniye. Donen: None bekle; Some(true) hesapla ve soyle; Some(false) sessizce hesapla.
+    pub fn check(&mut self, want: bool, on_route: bool, p: Pt, speed: f64, now: f64, dt: f64) -> Option<bool> {
+        self.good = if on_route { self.good + dt } else { 0.0 };
+        if self.good > 10.0 { self.tries = 0; }
+        if !want { return None; }
+        let i = self.tries.min(4);
+        match self.last {
+            _ if speed < 1.5 => return None, // dururken konum gezinir
+            Some((q, t)) if i > 0 && (crate::data::distance(p, q) < [0.0, 40.0, 100.0, 200.0, 400.0][i] || now - t < [0.0, 4.0, 10.0, 20.0, 40.0][i]) => return None,
+            _ => {}
+        }
+        self.last = Some((p, now));
+        self.tries += 1;
+        let say = self.said.map_or(true, |t| now - t > 45.0);
+        if say { self.said = Some(now); }
+        Some(say)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -141,6 +186,24 @@ mod tests {
         n.update(at(&r, 100.0, 0.0), 14.0, 90.0, 5.0);
         let hits: Vec<bool> = (0..4).map(|i| n.update(at(&r, 120.0, 100.0 + i as f64 * 14.0), 14.0, 180.0, 5.0)).collect();
         assert_eq!(hits[..3], [false, false, true]);
+    }
+    #[test]
+    fn guard_stops_reroute_loops() {
+        let r = route();
+        let mut g = Guard::default();
+        // Dururken hic; yol disinda ilerlerken aralik acilir, 45 saniyede birden sik konusulmaz.
+        assert!((0..100).all(|i| g.check(true, false, at(&r, (i % 3) as f64 * 20.0, 60.0), 0.3, i as f64, 1.0).is_none()));
+        let l: Vec<bool> = (0..120).filter_map(|i| g.check(true, false, at(&r, i as f64 * 8.0, 60.0), 8.0, 100.0 + i as f64, 1.0)).collect();
+        assert!(l.len() <= 6 && l.iter().filter(|s| **s).count() <= 3, "{l:?}");
+    }
+    #[test]
+    fn frozen_bearing_is_ignored() {
+        let r = route();
+        let mut c = Course::default();
+        let l: Vec<f64> = (0..20).map(|i| c.fix(at(&r, i as f64 * 14.0, 0.0), 200.0, 14.0)).collect();
+        assert!((l[19] - 90.0).abs() < 2.0, "{l:?}");
+        let mut c = Course::default();
+        assert!((0..20).all(|i| c.fix(at(&r, i as f64 * 14.0, 0.0), 85.0, 14.0) == 85.0));
     }
     #[test]
     fn parking_beside_the_goal_arrives() {

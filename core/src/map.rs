@@ -1,5 +1,5 @@
 //! Harita motoru: karo yukleme, cizim, etiketler, konum takibi.
-use crate::{camera::*, gl, line::Line, nav::Nav, route::Route, pack::{self, Pack}, style::*, text::*, tile::{self, Tile}};
+use crate::{camera::*, gl, line::Line, nav::{Course, Guard, Nav}, route::Route, pack::{self, Pack}, style::*, text::*, tile::{self, Tile}};
 use std::{collections::{HashMap, HashSet}, ffi::{c_char, c_void}, sync::{mpsc, Arc, Condvar, Mutex}, time::Instant};
 
 const LEVELS: [u32; 5] = [6, 8, 10, 12, 14];
@@ -57,8 +57,8 @@ pub struct Map {
     /// Telefonun pusulasi; yavasken GPS yonunun yerine gecer.
     compass: Option<f64>, fix: Option<Fix>, puck: Option<(f64, f64, f64)>,
     fling: (f64, f64), target: Option<(f64, f64, f64)>, // hedef yakinlik ve sabit kalacak ekran noktasi
-    pub nav: Option<Nav>, reroute: bool, routes: Vec<(Route, Line)>, picked: usize, pin: Option<(f64, f64)>, route_vbo: u32, touched: Option<Instant>,
-    tilt_goal: f64, bearing_goal: Option<f64>, last: Instant, shown: HashSet<u64>, pub ready: bool,
+    pub nav: Option<Nav>, guard: Guard, course: Course, reroute: bool, routes: Vec<(Route, Line)>, picked: usize, pin: Option<(f64, f64)>, route_vbo: u32, touched: Option<Instant>,
+    tilt_goal: f64, bearing_goal: Option<f64>, last: Instant, born: Instant, shown: HashSet<u64>, pub ready: bool,
 }
 
 const GROUND_VS: &str = "attribute vec2 a_pos; attribute vec2 a_n; uniform mat3 u_m; uniform float u_half;
@@ -101,8 +101,8 @@ impl Map {
         Map { cam: Camera { x, y, zoom: 5.0, bearing: 0.0, tilt: 0.0, w: 1.0, h: 1.0, density: 1.0, offset: 0.0 },
             night: false, follow: Follow::Off, loader: None, tiles: HashMap::new(), frame: 0, ground: no, text_prog: (0, 0), text_vbo: 0, quad: (0, 0),
             text: Text::new(), compass: None, fix: None, puck: None, fling: (0.0, 0.0), target: None, tilt_goal: 0.0, bearing_goal: None,
-            nav: None, reroute: false, routes: vec![], picked: 0, pin: None, route_vbo: 0, touched: None,
-            last: Instant::now(), shown: HashSet::new(), ready: false }
+            nav: None, guard: Guard::default(), course: Course::default(), reroute: false, routes: vec![], picked: 0, pin: None, route_vbo: 0, touched: None,
+            last: Instant::now(), born: Instant::now(), shown: HashSet::new(), ready: false }
     }
     pub fn open(&mut self, path: &str) -> Result<(), String> {
         let p = Pack::open(path).map_err(|e| e.to_string())?;
@@ -208,6 +208,7 @@ impl Map {
     pub fn start_nav(&mut self) -> bool {
         let Some((r, _)) = self.routes.get(self.picked) else { return false };
         self.nav = Some(Nav::new(r.clone(), false));
+        self.guard = Guard::default();
         let keep = self.routes.swap_remove(self.picked);
         self.routes = vec![keep];
         self.picked = 0;
@@ -232,9 +233,14 @@ impl Map {
     }
     pub fn location(&mut self, lat: f64, lon: f64, bearing: f64, speed: f64, acc: f64) {
         let (mut x, mut y) = project(lat, lon);
-        let mut bearing = bearing;
+        let at = int((x, y));
+        let mut bearing = self.course.fix(at, bearing, speed);
+        let dt = self.fix.map_or(1.0, |f| f.at.elapsed().as_secs_f64());
+        let now = self.born.elapsed().as_secs_f64();
         if let Some(n) = &mut self.nav {
-            if n.update(int((x, y)), speed, if speed > 2.0 { bearing } else { -1.0 }, acc) { self.reroute = true; n.voice.push("x_yeniden".into()); }
+            n.dt = dt;
+            let want = n.update(at, speed, if speed > 2.0 { bearing } else { -1.0 }, acc);
+            if let Some(say) = self.guard.check(want, n.snapped.is_some(), at, speed, now, dt) { self.reroute = true; if say { n.voice.push("x_yeniden".into()); } }
             // Rotadayken ok yola oturur.
             if let Some((q, b)) = n.snapped { (x, y) = (q.0 as f64 / WORLD, q.1 as f64 / WORLD); if speed > 2.0 { bearing = b; } }
         }

@@ -83,6 +83,46 @@ fn main() {
         secs.sort_by(f64::total_cmp); meters.sort_by(f64::total_cmp);
         let n = secs.len();
         println!("{n} sapma: ortanca {:.0} sn / {:.0} m, %95 {:.0} sn / {:.0} m, en uzun {:.0} sn; algilanmayan {never}, rotasiz {lost}, geri donduren {back}", secs[n / 2], meters[n / 2], secs[n * 95 / 100], meters[n * 95 / 100], secs[n - 1]);
+    } else if a[2] == "dongu" {
+        // Kotu kosullarda kac kez "yeniden hesaplaniyor" denir? once: frensiz (0.9), sonra: frenli
+        use carharita::nav::{Course, Guard, Nav};
+        let r = Router::open(&a[1]).unwrap();
+        let cities = [(38.9805, 33.8435), (38.3687, 34.0370), (39.9208, 32.8541), (37.8746, 32.4932)];
+        for (name, kind) in [("yoldan 60 m uzakta park", 0), ("donmus yon", 1), ("25 m kayan konum, saniyede 5", 2), ("yolu 45 m yandan izleyen", 3), ("saglam alici", 4)] {
+            let mut sum = [(0, 0); 2];
+            for (g, s) in sum.iter_mut().enumerate() {
+                let mut seed = 5u64;
+                let mut rnd = |n: f64| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed % 100_000) as f64 / 100_000.0 * n };
+                for k in 0..20 {
+                    let c = cities[k % 4];
+                    let mut p = || project(c.1 + rnd(0.05) - 0.025, c.0 + rnd(0.04) - 0.02);
+                    let (from, to) = (p(), p());
+                    let Some(x) = r.find(from, to, -1.0, false, 1).into_iter().next() else { continue };
+                    let (mut nav, mut guard, mut course) = (Nav::new(x.clone(), true), Guard::default(), Course::default());
+                    let hz = if kind == 2 { 5.0 } else { 1.0 };
+                    let mut d = 0.0;
+                    for i in 0..(180.0 * hz) as usize {
+                        let now = i as f64 / hz;
+                        if d >= x.meters - 60.0 || nav.arrived { break; }
+                        let j = x.dist.partition_point(|&e| e < d).min(x.pts.len() - 1);
+                        let (q, n) = (lerp(&x, j, d), lerp(&x, x.dist.partition_point(|&e| e < d + 5.0).min(x.pts.len() - 1), d + 5.0));
+                        let h = ((n.0 - q.0) as f64).atan2((q.1 - n.1) as f64).to_degrees().rem_euclid(360.0);
+                        let m = carharita::data::meters_per_unit(q.1);
+                        let (wx, wy) = ((now * 0.21 + k as f64).sin(), (now * 0.13 + k as f64).cos());
+                        let side = |a: f64| ((h + 90.0).to_radians().sin() * a, -(h + 90.0).to_radians().cos() * a);
+                        let ((dx, dy), v, hh) = match kind { 0 => { let o = side(60.0); ((o.0 + wx * 10.0, o.1 + wy * 10.0), 0.3, -1.0) } 1 => ((wx * 5.0, wy * 5.0), 11.0, 137.0), 2 => ((wx * 18.0, wy * 18.0), 11.0, (h + wx * 20.0).rem_euclid(360.0)), 3 => (side(45.0), 11.0, h), _ => ((wx * 5.0, wy * 5.0), 11.0, h) };
+                        let q = (q.0 + (dx / m) as i32, q.1 + (dy / m) as i32);
+                        let hh = if g == 1 { nav.dt = 1.0 / hz; course.fix(q, hh, v) } else { hh };
+                        let hh = if v > 2.0 { hh } else { -1.0 };
+                        let want = nav.update(q, v, hh, 6.0);
+                        let go = if g == 1 { guard.check(want, nav.snapped.is_some(), q, v, now, 1.0 / hz) } else if want { Some(true) } else { None };
+                        if let Some(say) = go { s.0 += 1; s.1 += say as u32; if let Some(z) = r.onward(q, to, hh, false) { nav = Nav::new(z, true); } }
+                        if v > 1.0 { d += v / hz; }
+                    }
+                }
+            }
+            println!("{name}: hesap {} -> {}, sesli {} -> {} (20 surus, en cok 3 dk)", sum[0].0, sum[1].0, sum[0].1, sum[1].1);
+        }
     } else if a[2] == "sur" {
         // Rastgele rotalari bastan sona sur: sapma, eksik varis veya asiri konusma var mi?
         use carharita::{nav::Nav, route::Kind};

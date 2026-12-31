@@ -40,7 +40,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
     private int satUsed, satSeen, follow;
     private long lastFix;
     private boolean permissionAsked;
-    private String mapPath = "";
+    private static String mapPath = "";
     private Trip trip;
     private Heading heading;
     private boolean paused, noticeOn;
@@ -349,7 +349,8 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
     }
 
     private void openMap() {
-        if (mapOpen) return;
+        // Harita uygulama acik kaldikca bellekte durur; geri tusuyla cikip donunce yeni ekran da bunu bilmeli.
+        if (mapOpen) { if (!trip.isReady()) { missing.setVisibility(View.GONE); trip.ready(true); map.requestRender(); } return; }
         String error = null;
         for (File f : MapFile.candidates(this)) {
             String e = Native.open(f.getPath());
@@ -383,7 +384,21 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         long t = SystemClock.elapsedRealtime();
         if (!updater.online() || !now && lastCheck != 0 && t - lastCheck < (mapOpen ? 3600_000L : 20_000L)) return;
         lastCheck = t;
-        updater.check(mapOpen);
+        updater.check();
+    }
+    private String mapState = "henüz denetlenmedi";
+    @Override public void onChecked(boolean ok) {
+        // Ulasilamadiysa bir saat degil, bir dakika sonra yeniden dene.
+        if (!ok) { lastCheck = SystemClock.elapsedRealtime() - 3600_000L + 60_000L; if (mapInfo == null) mapState = "denetlenemedi, internet yok"; }
+        remote.paint();
+    }
+    @Override public String mapStatus() { return !mapOpen ? "yüklü değil" : updater.busy ? "indiriliyor" : mapState; }
+    @Override public boolean mapOld() { return mapOpen && !updater.busy && mapInfo != null && new File(mapPath).length() != mapInfo.size; }
+    /** Elle: eskiyse indir, degilse yeniden denetle */
+    @Override public void mapAction() {
+        if (mapOld()) { startMap(); return; }
+        mapState = updater.online() ? "denetleniyor…" : "denetlenemedi, internet yok";
+        checkUpdates(true);
     }
     @Override public void onMap(Updater.Info i) {
         mapInfo = i;
@@ -391,8 +406,8 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
             showMissing();
             // Kotali baglantida (telefon verisi) once sor.
             if (!updater.metered() && downloadError == null) startMap();
-        } else if (new File(mapPath).length() == i.size) prefs.edit().putLong("harita", i.version).apply(); // elle kopyalanmis ayni dosya
-        else offer(() -> banner("Yeni harita hazır\n" + (i.size >> 20) + " MB", "Güncelle", this::startMap));
+        } else if (new File(mapPath).length() == i.size) { mapState = "güncel (" + i.name + ")"; prefs.edit().putLong("harita", i.version).apply(); }
+        else { mapState = "eski, yenisi hazır (" + (i.size >> 20) + " MB)"; offer(() -> banner("Yeni harita hazır\n" + (i.size >> 20) + " MB", "Güncelle", this::startMap)); }
     }
     @Override public void onApp(Updater.Info i) {
         appInfo = i;
@@ -428,7 +443,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         if (wantApp && isMap) { wantApp = false; if (error == null && !mapOpen) openMap(); updater.download(appInfo, false); return; }
         if (isMap && !mapOpen) { downloadError = error; if (error == null) openMap(); else showMissing(); return; }
         if (error != null) banner(error, "Tekrar", () -> updater.download(isMap ? mapInfo : appInfo, isMap));
-        else if (isMap) { bannerOn = false; showBanner(); mapOpen = false; openMap(); }
+        else if (isMap) { bannerOn = false; showBanner(); mapOpen = false; openMap(); if (mapInfo != null) mapState = "güncel (" + mapInfo.name + ")"; }
         else { banner("Güncelleme indirildi", "Yükle", updater::install); updater.install(); }
     }
 
@@ -445,6 +460,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
             + "\nCihaz: " + Build.MODEL + " / " + Build.HARDWARE + " / " + Build.CPU_ABI
             + "\nEkran: " + m.widthPixels + "x" + m.heightPixels + " @" + m.densityDpi + "  alan " + ui.width + "x" + ui.height + " (üst " + root.getPaddingTop() + ", alt " + root.getPaddingBottom() + ")"
             + "\nGPU: " + map.gpu + "\nFPS (son hareket): " + Math.round(map.fps)
+            + "\nHarita: " + mapStatus()
             + "\nRAM: " + (mi.availMem >> 20) + " / " + (mi.totalMem >> 20) + " MB boş, uygulama " + (android.os.Debug.getPss() >> 10) + " MB"
             + "\nPusula: " + heading.kind() + "\nGPS uydu: " + satUsed + "/" + satSeen + "\nHarita: " + mapPath + "\nHarita verisi: © OpenStreetMap katkıcıları (ODbL)\nEk yerler: Overture Maps Foundation").show();
     }

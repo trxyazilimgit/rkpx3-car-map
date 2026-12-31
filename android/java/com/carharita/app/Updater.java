@@ -35,6 +35,8 @@ final class Updater {
         void onMap(Info i);
         void onApp(Info i);
         void onProgress(boolean map, long done, long total);
+        /** Denetleme bitti; ok: sunucuya ulasildi */
+        void onChecked(boolean ok);
         void onDone(boolean map, String error);
     }
 
@@ -55,15 +57,16 @@ final class Updater {
     boolean online() { NetworkInfo n = net(); return n != null && n.isConnected(); }
     boolean metered() { return ((ConnectivityManager) activity.getSystemService(Context.CONNECTIVITY_SERVICE)).isActiveNetworkMetered(); }
 
-    void check(final boolean haveMap) {
+    void check() {
         if (checking || busy || !online()) return;
         checking = true;
         new Thread(() -> {
             final Info app = info(APP_INFO), map = info(MAP_INFO);
             ui.post(() -> {
                 checking = false;
-                if (map != null && (!haveMap || map.version > prefs.getLong("harita", 0))) listener.onMap(map);
+                if (map != null) listener.onMap(map); // cihazdaki dosyayla karsilastirmayi ekran yapar
                 if (app != null && app.version > current()) listener.onApp(app);
+                listener.onChecked(map != null && app != null);
             });
         }).start();
     }
