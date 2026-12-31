@@ -43,7 +43,8 @@ $src = (Get-ChildItem -Recurse "$root\android\java" -Filter *.java).FullName
 javac --release 8 '-Xlint:-options' -encoding UTF-8 -cp $jar -d "$out\classes" $src; Assert-Ok 'javac'
 $cls = (Get-ChildItem -Recurse "$out\classes" -Filter *.class).FullName
 & "$bt\d8.bat" --release --min-api 19 --lib $jar --output "$out\dex" $cls; Assert-Ok 'd8'
-& "$bt\aapt2.exe" link -o "$out\raw.apk" -I $jar -A "$root\android\assets" --manifest "$root\android\AndroidManifest.xml"; Assert-Ok 'aapt2'
+& "$bt\aapt2.exe" compile --dir "$root\android\res" -o "$out\res.zip"; Assert-Ok 'aapt2 compile'
+& "$bt\aapt2.exe" link -o "$out\raw.apk" "$out\res.zip" -I $jar -A "$root\android\assets" --manifest "$root\android\AndroidManifest.xml"; Assert-Ok 'aapt2'
 jar -uf "$out\raw.apk" -C "$out\dex" classes.dex -C $out lib; Assert-Ok 'jar'
 & "$bt\zipalign.exe" -f 4 "$out\raw.apk" "$out\aligned.apk"; Assert-Ok 'zipalign'
 
