@@ -13,12 +13,12 @@ final class Voice {
     private final AudioManager audio;
     private final ArrayDeque<String> queue = new ArrayDeque<>();
     private MediaPlayer player;
-    boolean muted;
+    boolean muted, hushed;
 
     Voice(Context c) { this.c = c; audio = (AudioManager) c.getSystemService(Context.AUDIO_SERVICE); }
 
     void say(String clips) {
-        if (muted || clips.isEmpty()) return;
+        if (muted || hushed || clips.isEmpty()) return;
         // Gecikmis uyarilar birikmesin.
         if (queue.size() > 6) queue.clear();
         for (String s : clips.split(",")) queue.add(s);

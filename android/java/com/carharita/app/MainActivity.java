@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.content.Context;
+import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.location.GpsSatellite;
@@ -42,6 +43,10 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
     private String mapPath = "";
     private Trip trip;
     private Heading heading;
+    private boolean paused, noticeOn;
+    /** Bekleyen guncelleme bandi; baska bildirim araya girerse sonra yeniden gosterilir */
+    private Runnable offer;
+    private FrameLayout root;
     private Remote remote;
     private boolean stale, fetched, wantApp, bannerOn;
     private Location anchor;
@@ -80,6 +85,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         updater = new Updater(this, prefs, this);
         heading = new Heading(this, d -> map.run(() -> Native.heading(d)));
         build();
+        bars();
         paint();
         setFollow(prefs.getInt("takip", 1));
         if (Build.VERSION.SDK_INT >= 23 && !allowed() && !permissionAsked) {
@@ -97,7 +103,9 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
 
     private void build() {
         final int wrap = ViewGroup.LayoutParams.WRAP_CONTENT, big = ui.dp(64);
-        FrameLayout root = new FrameLayout(this);
+        root = new FrameLayout(this);
+        root.setBackgroundColor(0xFF000000);
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> { if (r - l != or - ol || b - t != ob - ot) handler.post(this::fitArea); });
         root.addView(map);
 
         // Sag ust: pusula + gece modu
@@ -200,7 +208,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         bannerButton.setClickable(true);
         bannerClose = ui.icon(this, "\ue5cd", "Sonra");
         bannerClose.setTextSize(22);
-        bannerClose.setOnClickListener(v -> { if (updater.busy) Native.cancel(); bannerOn = false; showBanner(); });
+        bannerClose.setOnClickListener(v -> { if (updater.busy) Native.cancel(); if (!noticeOn) offer = null; closeBanner(); });
         LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(ui.dp(120), ui.dp(52));
         bp.leftMargin = ui.dp(16);
         banner.addView(bannerText);
@@ -214,26 +222,64 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         setContentView(root);
     }
 
+    private boolean isCar() { return prefs.getBoolean("arac", Build.HARDWARE.toLowerCase(java.util.Locale.US).startsWith("rk")); }
+    /** Arac ekraninda ust menu ve alt klima seridi hep durur: uygulama onlarin altina girmemeli. */
+    private void fitArea() {
+        int w = root.getWidth(), h = root.getHeight();
+        // Arama klavyesi pencereyi kisaltir; duzen o sirada degismez.
+        if (w == 0 || h == 0 || trip.state == Trip.State.SEARCH) return;
+        int top = 0, bottom = 0;
+        if (isCar()) {
+            android.graphics.Point real = new android.graphics.Point();
+            getWindowManager().getDefaultDisplay().getRealSize(real);
+            int[] at = new int[2];
+            root.getLocationOnScreen(at);
+            // Pencere seritlerin altina giriyorsa sistemin serit yuksekligi, o da siradan degerdeyse (yalnizca bu
+            // Tesla tipi dik ekranlarda) olculmus pay kullanilir. Sistem yeri kendisi ayirdiysa ek bosluk yok.
+            boolean tesla = real.y > real.x && Build.HARDWARE.toLowerCase(java.util.Locale.US).startsWith("rk");
+            top = missing(at[1], dimen("status_bar_height"), tesla ? real.y * 154 / 1024 : 0, real.y);
+            bottom = missing(real.y - at[1] - h, dimen("navigation_bar_height"), tesla ? real.y * 138 / 1024 : 0, real.y);
+            top = Math.max(0, Math.min(h / 3, top + prefs.getInt("payUst", 0)));
+            bottom = Math.max(0, Math.min(h / 3, bottom + prefs.getInt("payAlt", 0)));
+        }
+        if (root.getPaddingTop() == top && root.getPaddingBottom() == bottom && ui.width == w && ui.height == h - top - bottom) return;
+        root.setPadding(0, top, 0, bottom);
+        ui.width = w; ui.height = h - top - bottom;
+        trip.layout(); remote.layout(); placeCards();
+    }
+    private int dimen(String name) { int id = getResources().getIdentifier(name, "dimen", "android"); return id == 0 ? 0 : getResources().getDimensionPixelSize(id); }
+    private static int missing(int given, int system, int measured, int screen) {
+        if (given >= screen / 20) return 0;
+        int need = system >= screen / 20 ? system : measured;
+        return Math.max(0, need - given);
+    }
+    private void bars() {
+        if (isCar()) { getWindow().clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN); map.setSystemUiVisibility(View.SYSTEM_UI_FLAG_VISIBLE); }
+        else {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+            map.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        }
+    }
+    @Override public void pad(boolean top, int by) { String k = top ? "payUst" : "payAlt"; prefs.edit().putInt(k, prefs.getInt(k, 0) + by).apply(); bars(); fitArea(); }
     /** Dikey suruste alt cubuk tam genislikte: digerleri ustune cikar. */
     private void placeCards() {
-        DisplayMetrics m = getResources().getDisplayMetrics();
-        int up = trip != null && trip.state == Trip.State.NAV && m.widthPixels <= m.heightPixels ? Trip.LIFT : 0, wrap = ViewGroup.LayoutParams.WRAP_CONTENT;
+        int up = trip != null && trip.state == Trip.State.NAV && !ui.wide() ? Trip.LIFT : 0, wrap = ViewGroup.LayoutParams.WRAP_CONTENT;
         zoomCard.setLayoutParams(at(wrap, wrap, Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 12, 92 + up));
         locate.setLayoutParams(at(ui.dp(72), ui.dp(72), Gravity.BOTTOM | Gravity.RIGHT, 0, 0, 8, 12 + up));
         speedCard.setLayoutParams(at(ui.dp(104), ui.dp(96), Gravity.BOTTOM | Gravity.LEFT, 12, 0, 0, 12 + up));
         placeBanner(up);
         showBanner();
     }
-    private void showBanner() { banner.setVisibility(bannerOn && trip.state != Trip.State.ROUTE && trip.state != Trip.State.SEARCH ? View.VISIBLE : View.GONE); }
+    private void showBanner() { banner.setVisibility(bannerOn && (trip.state == Trip.State.IDLE || trip.state == Trip.State.NAV && noticeOn) ? View.VISIBLE : View.GONE); }
     /** Dikey ekranda serit tek basina bir satir kaplar; yoksa dugmesi sigmaz. */
     private void placeBanner(int up) {
-        DisplayMetrics m = getResources().getDisplayMetrics();
-        boolean wide = m.widthPixels > m.heightPixels && m.widthPixels / m.density > 640;
+        boolean wide = ui.wide() && ui.width / ui.d > 640;
         LinearLayout.LayoutParams t = (LinearLayout.LayoutParams) bannerText.getLayoutParams();
         t.width = wide ? ViewGroup.LayoutParams.WRAP_CONTENT : 0; t.weight = wide ? 0 : 1;
         bannerText.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
         int wrap = ViewGroup.LayoutParams.WRAP_CONTENT;
-        banner.setLayoutParams(wide ? at(wrap, wrap, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 126, 0, 92, 24) : at(ViewGroup.LayoutParams.MATCH_PARENT, wrap, Gravity.BOTTOM, 10, 0, m.widthPixels > m.heightPixels ? 88 : 10, 216 + up));
+        banner.setLayoutParams(wide ? at(wrap, wrap, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, 126, 0, 92, trip != null && trip.state == Trip.State.NAV ? 24 + Trip.LIFT : 24) : at(ViewGroup.LayoutParams.MATCH_PARENT, wrap, Gravity.BOTTOM, 10, 0, ui.wide() ? 88 : 10, 216 + up));
         missing.setLayoutParams(at(wrap, wrap, Gravity.CENTER, 24, 24, 24, wide ? 24 : 56));
     }
 
@@ -329,7 +375,9 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
             : "Harita sunucusuna bakılıyor…");
         again.setText(mapInfo != null ? downloadError != null ? "Devam et" : "İndir" : "Tekrar dene");
     }
-    private void startMap() { downloadError = null; fetched = true; updater.download(mapInfo, true); }
+    private void offer(Runnable r) { offer = r; if (!updater.busy) r.run(); }
+    private void closeBanner() { noticeOn = bannerOn = false; showBanner(); if (offer != null && !updater.busy) offer.run(); }
+    private void startMap() { offer = null; downloadError = null; fetched = true; updater.download(mapInfo, true); }
     private void checkUpdates(boolean now) {
         // Internet gelene kadar sik, sonra saatte bir.
         long t = SystemClock.elapsedRealtime();
@@ -344,15 +392,16 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
             // Kotali baglantida (telefon verisi) once sor.
             if (!updater.metered() && downloadError == null) startMap();
         } else if (new File(mapPath).length() == i.size) prefs.edit().putLong("harita", i.version).apply(); // elle kopyalanmis ayni dosya
-        else banner("Yeni harita hazır · " + (i.size >> 20) + " MB", "Güncelle", this::startMap);
+        else offer(() -> banner("Yeni harita hazır\n" + (i.size >> 20) + " MB", "Güncelle", this::startMap));
     }
     @Override public void onApp(Updater.Info i) {
         appInfo = i;
-        banner("Yeni sürüm " + i.name + " hazır", "Güncelle", this::startApp);
+        offer(() -> banner("Yeni sürüm " + i.name + " hazır", "Güncelle", this::startApp));
     }
     /** Harita iniyorsa once o durur; guncellemeden sonra kaldigi yerden devam eder. */
-    private void startApp() { if (updater.busy) { wantApp = true; Native.cancel(); } else updater.download(appInfo, false); }
+    private void startApp() { offer = null; if (updater.busy) { wantApp = true; Native.cancel(); } else updater.download(appInfo, false); }
     private void banner(String text, String button, final Runnable action) {
+        noticeOn = false;
         bannerText.setText(text);
         bannerButton.setText(button);
         bannerButton.setVisibility(button.isEmpty() ? View.GONE : View.VISIBLE);
@@ -364,11 +413,16 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         int percent = (int) (done * 100 / total);
         if (isMap && !mapOpen) {
             missingTitle.setText("Harita indiriliyor  %" + percent);
-            missingText.setText((done >> 20) + " / " + (total >> 20) + " MB");
+            missingText.setText(amount(done, total));
             again.setText("Duraklat");
             bar.setVisibility(View.VISIBLE);
             bar.setProgress((int) (done * 1000 / total));
-        } else banner((isMap ? "Harita" : "Güncelleme") + " indiriliyor  %" + percent, "", () -> { });
+        } else banner((isMap ? "Harita" : "Güncelleme") + " indiriliyor  %" + percent + "\n" + amount(done, total), "", () -> { });
+    }
+    /** "121 / 1271 MB"; kucuk dosyada "3,2 / 8,6 MB" */
+    private static String amount(long done, long total) {
+        if (total >= 100 << 20) return (done >> 20) + " / " + (total >> 20) + " MB";
+        return String.format(new java.util.Locale("tr"), "%.1f / %.1f MB", done / 1048576.0, total / 1048576.0);
     }
     @Override public void onDone(boolean isMap, String error) {
         if (wantApp && isMap) { wantApp = false; if (error == null && !mapOpen) openMap(); updater.download(appInfo, false); return; }
@@ -389,7 +443,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         new AlertDialog.Builder(this).setTitle("Cihaz bilgisi").setPositiveButton("Kapat", null).setMessage(
             "carHarita " + version + "\nAPI " + Build.VERSION.SDK_INT + " (yazan: " + Build.VERSION.RELEASE + ") " + Build.DISPLAY
             + "\nCihaz: " + Build.MODEL + " / " + Build.HARDWARE + " / " + Build.CPU_ABI
-            + "\nEkran: " + m.widthPixels + "x" + m.heightPixels + " @" + m.densityDpi
+            + "\nEkran: " + m.widthPixels + "x" + m.heightPixels + " @" + m.densityDpi + "  alan " + ui.width + "x" + ui.height + " (üst " + root.getPaddingTop() + ", alt " + root.getPaddingBottom() + ")"
             + "\nGPU: " + map.gpu + "\nFPS (son hareket): " + Math.round(map.fps)
             + "\nRAM: " + (mi.availMem >> 20) + " / " + (mi.totalMem >> 20) + " MB boş, uygulama " + (android.os.Debug.getPss() >> 10) + " MB"
             + "\nPusula: " + heading.kind() + "\nGPS uydu: " + satUsed + "/" + satSeen + "\nHarita: " + mapPath + "\nHarita verisi: © OpenStreetMap katkıcıları (ODbL)\nEk yerler: Overture Maps Foundation").show();
@@ -404,6 +458,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         openMap();
         // Ekrana her donuste guncellemeye yeniden bak (en sik 5 dakikada bir).
         if (SystemClock.elapsedRealtime() - lastCheck > 300_000L) lastCheck = 0;
+        paused = false;
         remote.link.visible(true);
         remote.incoming(getIntent());
         if (allowed()) try {
@@ -417,20 +472,26 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
         // Suruste ekran sade kalsin; panel acikken hiz kutusu altindan tasmasin.
         boolean drive = s == Trip.State.NAV;
         nightButton.setVisibility(drive ? View.GONE : View.VISIBLE);
+        if (root != null) handler.post(this::fitArea);
         speedCard.setVisibility(drive || s == Trip.State.IDLE ? View.VISIBLE : View.GONE);
         if (remote != null) { remote.shown(s); placeCards(); }
         if (drive) { follow = 2; paintLocate(); }
     }
     @Override public boolean hasCar() { return remote != null && remote.hasCar(); }
-    @Override public void toCar(Trip.Place p) { remote.send(p); }
-    @Override public void notice(String text, String button, Runnable action) { if (!updater.busy) banner(text, button, action); }
-    @Override public void hideNotice() { if (!updater.busy) { bannerOn = false; showBanner(); } }
+    @Override public void toCar(Trip.Place p, boolean start) { remote.send(p, start); }
+    @Override public void carEnd() { remote.ended(); }
+    /** Aracta baska uygulama acikken telefondan hedef gelirse harita one gelir. */
+    @Override public void front() { if (paused) try { startActivity(new Intent(this, MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)); } catch (Exception ignored) { } }
+    @Override public void notice(String text, String button, Runnable action) { if (!updater.busy) { banner(text, button, action); noticeOn = true; showBanner(); } }
+    @Override public boolean offering() { return offer != null; }
+    @Override public void hideNotice() { if (!updater.busy && noticeOn) closeBanner(); }
     @Override protected void onNewIntent(android.content.Intent i) { super.onNewIntent(i); setIntent(i); }
     @Override public void onBackPressed() { if (!remote.back() && !trip.back()) super.onBackPressed(); }
-    @Override public void onConfigurationChanged(android.content.res.Configuration c) { super.onConfigurationChanged(c); trip.layout(); remote.layout(); placeCards(); }
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) { super.onConfigurationChanged(c); handler.post(this::fitArea); }
     @Override protected void onDestroy() { trip.voice.stop(); remote.link.close(); super.onDestroy(); }
     @Override protected void onPause() {
         handler.removeCallbacksAndMessages(null);
+        paused = true;
         remote.link.visible(false);
         heading.stop();
         try {
@@ -443,8 +504,7 @@ public class MainActivity extends Activity implements LocationListener, GpsStatu
     }
     @Override public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
-        if (focus) map.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-            | View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
+        if (focus) bars();
     }
 
     @Override public void onLocationChanged(final Location l) {

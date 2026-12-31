@@ -33,7 +33,7 @@ import java.util.concurrent.Executors;
 /** Arama, rota secimi ve surus ekranlari. */
 @SuppressWarnings("deprecation")
 final class Trip {
-    interface Host { void shown(State s); boolean hasCar(); void toCar(Place p); }
+    interface Host { void shown(State s); boolean hasCar(); void toCar(Place p, boolean start); void carEnd(); }
     /** Dikey suruste alttaki varis cubugunun kapladigi yer */
     static final int LIFT = 86;
     enum State { IDLE, SEARCH, ROUTE, NAV }
@@ -143,7 +143,7 @@ final class Trip {
         star = ui.icon(a, "\ue83a", "Favorilere ekle"); close = ui.icon(a, "\ue5cd", "Kapat");
         star.setOnClickListener(v -> { if (goal == null) return; if (has("favori", goal)) forget("favori", goal); else remember("favori", goal, 30); paintStar(); });
         close.setOnClickListener(v -> home());
-        car = ui.icon(a, "\ue531", "Araca gönder"); car.setOnClickListener(v -> { if (goal != null) host.toCar(goal); });
+        car = ui.icon(a, "\ue531", "Araca gönder"); car.setOnClickListener(v -> { if (goal != null) host.toCar(goal, false); });
         head.addView(names, new LinearLayout.LayoutParams(0, wrap, 1));
         head.addView(car, new LinearLayout.LayoutParams(ui.dp(50), ui.dp(50)));
         head.addView(star, new LinearLayout.LayoutParams(ui.dp(50), ui.dp(50))); head.addView(close, new LinearLayout.LayoutParams(ui.dp(50), ui.dp(50)));
@@ -220,9 +220,8 @@ final class Trip {
     }
     /** Yatayda paneller solda, dikeyde tam genislikte. */
     void layout() {
-        android.util.DisplayMetrics m = a.getResources().getDisplayMetrics();
-        boolean wide = m.widthPixels > m.heightPixels;
-        int w = (int) (m.widthPixels / m.density), h = (int) (m.heightPixels / m.density), match = -1, wrap = -2;
+        boolean wide = ui.wide();
+        int w = (int) (ui.width / ui.d), h = (int) (ui.height / ui.d), match = -1, wrap = -2;
         listBox.max = ui.dp(Math.max(76, (wide ? h : h * 6 / 10) - 250));
         int panel = wide ? Math.min(430, w - 190) : match;
         place(pill, wide ? Math.min(330, w - 190) : match, 64, Gravity.TOP | Gravity.LEFT, 12, 12, wide ? 0 : 88, 0);
@@ -260,6 +259,8 @@ final class Trip {
     }
     void home() {
         request++;
+        if (state == State.NAV && !arrived && host.hasCar()) host.carEnd();
+        auto = false;
         voice.stop();
         goal = null;
         map.run(Native::clearRoute);
@@ -367,9 +368,17 @@ final class Trip {
     void lookup(String text) { if (!ready || state == State.NAV) return; openSearch(); field.setText(text); field.setSelection(field.length()); keyboard(false); }
 
     // ---- rota ----
+    private boolean auto;
+    boolean avoids() { return free; }
+    /** Telefondan "Basla": rota bulununca kendiliginden baslar. */
+    void drive(Place p, boolean avoid) { if (free != avoid) { free = avoid; prefs.edit().putBoolean("kacin", free).apply(); } go(p); auto = ready; }
+    /** Arac konusurken telefon susar (yalnizca bu yolculukta). */
+    void hush() { if (state == State.NAV) { voice.stop(); voice.hushed = true; } }
     void go(final Place p) {
         if (!ready) return;
+        auto = false;
         goal = p;
+        if (host.hasCar()) host.toCar(p, false);
         car.setTextColor(Ui.BLUE); car.setVisibility(host.hasCar() ? View.VISIBLE : View.GONE);
         title.setText(p.name); subtitle.setText(p.place); subtitle.setVisibility(p.place.isEmpty() ? View.GONE : View.VISIBLE);
         ++request; asked = null;
@@ -407,13 +416,17 @@ final class Trip {
                 }
                 paintOptions();
                 map.requestRender();
+                if (auto && picked >= 0 && state == State.ROUTE) { start(); return; }
                 // Konum henuz yoksa birazdan yeniden dene
                 if (r.startsWith("!Konum")) handler.postDelayed(() -> { if (id == request && state == State.ROUTE) ask(); }, 2000);
             });
         });
     }
     private void paintOptions() {
-        avoid.setText((free ? "☑" : "☐") + "  Ücretli yollardan kaçın");
+        // Kutucuk ikon yazi tipinden: eski Android'in kendi yazi tipinde yok.
+        android.text.SpannableString box = new android.text.SpannableString((free ? "\ue834" : "\ue835") + "  Ücretli yollardan kaçın");
+        box.setSpan(new Ui.IconSpan(ui.icons), 0, 1, 0);
+        avoid.setText(box);
         go.setVisibility(picked >= 0 ? View.VISIBLE : View.GONE);
         routeList.removeAllViews();
         for (int i = 0; i < options.length; i++) {
@@ -437,7 +450,9 @@ final class Trip {
         }
     }
     private void start() {
-        rerouting = arrived = false;
+        rerouting = arrived = auto = false;
+        voice.hushed = false;
+        if (host.hasCar() && goal != null) host.toCar(goal, true);
         turnIcon.setText(""); turnDistance.setText(""); turnRoad.setText(""); thenBox.setVisibility(View.GONE);
         map.run(Native::startNav);
         show(State.NAV);

@@ -86,10 +86,14 @@ final class Link {
     }
 
     // ---- eslesmis cihazlar ----
+    /** Bu cihaz arac ekrani mi? Kendi bulur; yanlissa Cihazlar panelinden degistirilir. Yoneten hep telefondur. */
+    boolean car() { return prefs.getBoolean("arac", Build.HARDWARE.toLowerCase(java.util.Locale.US).startsWith("rk")); }
+    /** "Baglan"a hangi cihazda basildigi onemsiz: telefon, eslestigi ilk cihazi yonetir. */
+    void adopt() { if (car() || !target().isEmpty()) return; for (Peer p : peers.values()) if (fresh(p) && paired(p.id)) { setTarget(p); return; } }
     private String key(String peer) { return prefs.getString("es_" + peer, ""); }
     boolean paired(String peer) { return !key(peer).isEmpty(); }
     /** Bu cihazin yonettigi arac */
-    String target() { String t = prefs.getString("hedefCihaz", ""); return t.isEmpty() || !paired(t) ? "" : t; }
+    String target() { if (car()) return ""; String t = prefs.getString("hedefCihaz", ""); return t.isEmpty() || !paired(t) ? "" : t; }
     String targetName() { return prefs.getString("hedefCihazAdi", "Araç"); }
     Peer targetPeer() { Peer p = peers.get(target()); return p != null && fresh(p) ? p : null; }
     void setTarget(Peer p) { prefs.edit().putString("hedefCihaz", p.id).putString("hedefCihazAdi", p.name).apply(); }

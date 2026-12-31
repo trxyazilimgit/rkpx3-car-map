@@ -16,15 +16,17 @@ $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER = "$llvm\clang.exe"
 $env:CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS = '-Clink-arg=--target=aarch64-linux-android21 -Clink-arg=-Wl,--no-undefined -Clink-arg=-Wl,-z,max-page-size=16384'
 $env:CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER = "$llvm\clang.exe"
 $env:CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS = '-Clink-arg=--target=x86_64-linux-android21 -Clink-arg=-Wl,--no-undefined'
+$env:CARGO_TARGET_I686_LINUX_ANDROID_LINKER = "$llvm\clang.exe"
+$env:CARGO_TARGET_I686_LINUX_ANDROID_RUSTFLAGS = '-Clink-arg=--target=i686-linux-android19 -Clink-arg=-Wl,--no-undefined'
 # ring (TLS) kucuk C/assembly parcalari derler
-foreach ($t in @(@('armv7_linux_androideabi','armv7a-linux-androideabi19'), @('aarch64_linux_android','aarch64-linux-android21'), @('x86_64_linux_android','x86_64-linux-android21'))) {
+foreach ($t in @(@('armv7_linux_androideabi','armv7a-linux-androideabi19'), @('aarch64_linux_android','aarch64-linux-android21'), @('x86_64_linux_android','x86_64-linux-android21'), @('i686_linux_android','i686-linux-android19'))) {
     Set-Item "env:CC_$($t[0])" "$llvm\clang.exe"; Set-Item "env:AR_$($t[0])" "$llvm\llvm-ar.exe"; Set-Item "env:CFLAGS_$($t[0])" "--target=$($t[1])"
 }
 function Assert-Ok($what) { if ($LASTEXITCODE -ne 0) { throw "$what basarisiz ($LASTEXITCODE)" } }
 
 # armv7: araba (Android 4.4), arm64: guncel telefonlar
 $abis = @{ 'armv7-linux-androideabi' = 'armeabi-v7a'; 'aarch64-linux-android' = 'arm64-v8a' }
-if ($Emulator) { $abis['x86_64-linux-android'] = 'x86_64' }
+if ($Emulator) { $abis['x86_64-linux-android'] = 'x86_64'; $abis['i686-linux-android'] = 'x86' } # x86: Android 4.4 emulatoru
 $out = "$root\build"
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 New-Item -ItemType Directory -Force "$out\classes", "$out\dex" | Out-Null

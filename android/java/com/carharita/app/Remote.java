@@ -23,7 +23,7 @@ import org.json.JSONObject;
 /** Telefondan arac yonetimi: cihaz listesi, kumanda ve gelen konumlar. */
 @SuppressWarnings("deprecation")
 final class Remote implements Link.Host {
-    interface Host { void notice(String text, String button, Runnable action); void hideNotice(); }
+    interface Host { void notice(String text, String button, Runnable action); void hideNotice(); boolean offering(); void front(); void pad(boolean top, int by); }
     private static final String DEVICES = "\ue1b1", CAR = "\ue531", PHONE = "\ue32c";
 
     private final Activity a; private final Ui ui; private final Trip trip; private final SharedPreferences prefs; private final Host host;
@@ -59,12 +59,11 @@ final class Remote implements Link.Host {
     /** Pencerenin en ustunde durmali; diger gorunumlerden sonra eklenir. */
     void attach(FrameLayout root) { root.addView(shade, new FrameLayout.LayoutParams(-1, -1)); }
     void layout() {
-        android.util.DisplayMetrics m = a.getResources().getDisplayMetrics();
-        boolean wide = m.widthPixels > m.heightPixels;
+        boolean wide = ui.wide();
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(ui.dp(64), ui.dp(64), Gravity.TOP | Gravity.RIGHT);
         p.setMargins(0, ui.dp(wide ? 12 : 152), ui.dp(wide ? 82 : 12), 0);
         button.setLayoutParams(p);
-        FrameLayout.LayoutParams c = new FrameLayout.LayoutParams(Math.min(ui.dp(380), m.widthPixels - ui.dp(20)), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
+        FrameLayout.LayoutParams c = new FrameLayout.LayoutParams(Math.min(ui.dp(380), ui.width - ui.dp(20)), ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER);
         c.setMargins(0, ui.dp(8), 0, ui.dp(8));
         scroll.setLayoutParams(c);
     }
@@ -120,16 +119,25 @@ final class Remote implements Link.Host {
         for (final Link.Peer p : link.peers.values()) {
             if (!Link.fresh(p) || p.id.equals(link.target())) continue;
             n++;
+            final boolean mine = link.car() && link.paired(p.id);
             LinearLayout r = new LinearLayout(a); r.setGravity(Gravity.CENTER_VERTICAL); r.setPadding(ui.dp(6), ui.dp(8), ui.dp(6), ui.dp(8));
             TextView i = ui.icon(a, p.name.startsWith("Araç") ? CAR : PHONE, ""); i.setClickable(false); i.setTextColor(Ui.BLUE);
             TextView w = ui.label(a, 18, ui.medium); w.setText(p.name); w.setTextColor(ui.text()); w.setGravity(Gravity.LEFT); w.setSingleLine(true); w.setEllipsize(TextUtils.TruncateAt.END);
-            TextView c = ui.label(a, 15, ui.medium); c.setText("Bağlan"); c.setTextColor(Ui.BLUE);
+            TextView c = ui.label(a, 15, ui.medium); c.setText(mine ? "Bağlı" : "Bağlan"); c.setTextColor(mine ? Ui.GREEN : Ui.BLUE);
             r.addView(i, new LinearLayout.LayoutParams(ui.dp(40), ui.dp(44))); r.addView(w, new LinearLayout.LayoutParams(0, -2, 1)); r.addView(c);
-            r.setOnClickListener(v -> connect(p));
+            if (!mine) r.setOnClickListener(v -> connect(p));
             LinearLayout.LayoutParams q = new LinearLayout.LayoutParams(-1, -2); q.topMargin = ui.dp(8); card.addView(r, q);
         }
         if (n == 0 && link.target().isEmpty()) text("Cihaz aranıyor…\n\nDiğer cihazda da carHarita açık olsun ve ikisi aynı ağda bulunsun. Telefonun internetini araca paylaşmanız yeterli.", 16, ui.medium, ui.muted(), 12);
+        TextView role = text("Bu cihaz: " + (link.car() ? "Araç ekranı" : "Telefon (yöneten)") + "  ·  Değiştir", 14, ui.medium, ui.muted(), 14);
+        role.setPadding(0, ui.dp(8), 0, ui.dp(8));
+        if (link.car()) {
+            text("Ekran boşluğu: harita aracın menülerinin altında kalıyorsa artırın", 14, ui.medium, ui.muted(), 10);
+            buttons(8, pad("Üst −", true, -8), pad("Üst +", true, 8), pad("Alt −", false, -8), pad("Alt +", false, 8));
+        }
+        role.setOnClickListener(v -> { prefs.edit().putBoolean("arac", !link.car()).apply(); car = null; link.adopt(); host.pad(true, 0); render(); });
     }
+    private TextView pad(String s, boolean top, int by) { TextView t = button(s, 0xFF5F6B7A, 0xFF48525E, () -> host.pad(top, by)); t.setTextSize(15); return t; }
     private void bigCode() {
         TextView t = text(code.substring(0, 3) + " " + code.substring(3), 40, ui.bold, Ui.BLUE, 18);
         t.setGravity(Gravity.CENTER);
@@ -185,11 +193,13 @@ final class Remote implements Link.Host {
     }
     boolean hasCar() { return !link.target().isEmpty(); }
     /** Hedefi araca yollar; arac gorunmuyorsa gorununce yollanir. */
-    void send(Trip.Place p) {
-        prefs.edit().putString("bekleyen", p.line()).putLong("bekleyenZaman", System.currentTimeMillis()).apply();
+    void send(Trip.Place p, boolean start) {
+        prefs.edit().putString("bekleyen", p.line()).putBoolean("bekleyenBasla", start).putBoolean("bekleyenKacin", trip.avoids()).putLong("bekleyenZaman", System.currentTimeMillis()).apply();
         if (link.targetPeer() == null) toast(link.targetName() + " görünmüyor, bağlanınca gönderilecek");
         flush();
     }
+    /** Telefonda navigasyon bitti: aracta da bitir. */
+    void ended() { prefs.edit().remove("bekleyen").apply(); if (link.targetPeer() != null) order("bitir", null); }
     private void flush() {
         final String line = prefs.getString("bekleyen", "");
         final Link.Peer p = link.targetPeer();
@@ -197,13 +207,15 @@ final class Remote implements Link.Host {
         long age = System.currentTimeMillis() - prefs.getLong("bekleyenZaman", 0);
         if (age < 0 || age > 12 * 3600_000L) { prefs.edit().remove("bekleyen").apply(); return; }
         sending = true;
+        final boolean start = prefs.getBoolean("bekleyenBasla", false);
         try {
-            link.command(p, new JSONObject().put("is", "hedef").put("yer", line), (r, e) -> {
+            link.command(p, new JSONObject().put("is", "hedef").put("yer", line).put("basla", start).put("kacin", prefs.getBoolean("bekleyenKacin", false)), (r, e) -> {
                 sending = false;
                 if (r != null) car = r;
                 if (e != null && r == null) { if (e.startsWith("Eşleşme")) { prefs.edit().remove("bekleyen").apply(); toast(e); } return; } // ulasilamadi: sonraki gorusmede yine dene
-                if (line.equals(prefs.getString("bekleyen", ""))) prefs.edit().remove("bekleyen").apply(); else flush();
-                toast(e != null ? e : "Konum gönderildi: " + p.name);
+                if (line.equals(prefs.getString("bekleyen", "")) && start == prefs.getBoolean("bekleyenBasla", false)) prefs.edit().remove("bekleyen").apply(); else flush();
+                if (e == null && start) trip.hush(); // yalnizca arac konussun
+                toast(e != null ? e : start ? "Navigasyon araçta başladı" : "Konum araçta açıldı");
             });
         } catch (Exception e) { sending = false; }
     }
@@ -228,7 +240,6 @@ final class Remote implements Link.Host {
         if (!g.point) { if (name.isEmpty()) toast("Bu paylaşımda konum bulunamadı"); else trip.lookup(name); return; }
         Trip.Place p = new Trip.Place(name.isEmpty() ? "Paylaşılan konum" : name, String.format(java.util.Locale.US, "%.5f, %.5f", g.lat, g.lon), Trip.POINT, g.lat, g.lon, 0);
         trip.go(p);
-        if (hasCar()) send(p);
     }
     /** Kisa baglantinin hedefini bulur; sayfa indirilmez. */
     private static String expand(String u) {
@@ -249,11 +260,12 @@ final class Remote implements Link.Host {
 
     // ---- Link.Host ----
     @Override public void peersChanged() {
+        link.adopt();
         flush();
         if (showing()) { if (answer == null && pairing.isEmpty()) render(); return; }
         paint();
         // Ilk kez gorulen cihazi bir kez oner.
-        if (hasCar() || trip.state != Trip.State.IDLE) return;
+        if (hasCar() || trip.state != Trip.State.IDLE || host.offering()) return;
         for (final Link.Peer p : link.peers.values()) if (Link.fresh(p) && !link.paired(p.id) && offered.add(p.id)) { host.notice(p.name + " bulundu", "Bağlan", () -> { host.hideNotice(); connect(p); }); return; }
     }
     @Override public void askPair(String name, String c, Link.Answer x) { host.hideNotice(); pairing = ""; askName = name; code = c; answer = x; shade.setVisibility(View.VISIBLE); render(); }
@@ -262,10 +274,12 @@ final class Remote implements Link.Host {
         String op = q.getString("is"), error = null;
         if (op.equals("hedef")) {
             final Trip.Place p = Trip.Place.parse(q.getString("yer"));
+            final boolean start = q.optBoolean("basla");
             if (p == null) error = "Konum anlaşılamadı";
             else if (!trip.isReady()) error = "Araçta harita henüz yüklü değil";
+            else if (start) { host.front(); host.hideNotice(); close(); trip.drive(p, q.optBoolean("kacin")); }
             else if (trip.state == Trip.State.NAV) { host.notice("Telefondan: " + p.name, "Git", () -> { host.hideNotice(); trip.go(p); }); }
-            else { close(); trip.go(p); }
+            else { host.front(); close(); trip.go(p); }
         } else if (op.equals("basla")) { if (!trip.begin()) error = "Rota henüz hazır değil"; }
         else if (op.equals("bitir")) { if (trip.state != Trip.State.IDLE) trip.home(); }
         else if (op.equals("ses")) trip.mute(!q.getBoolean("deger"));
